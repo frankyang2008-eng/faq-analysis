@@ -1,0 +1,29 @@
+# Dependencies
+node_modules/
+
+# Task data (user uploaded documents and analysis results)
+data/
+
+# Coverage reports
+coverage/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Environment
+.env
+.env.*
+!.env.example
+
+# Backup files
+*.bak
+
+# Logs
+*.log
+npm-debug.log*
