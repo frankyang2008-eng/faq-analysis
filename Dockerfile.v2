@@ -103,6 +103,15 @@ COPY --from=openclaw-deps --chown=node:node /openclaw-build/dist ./dist
 COPY --from=openclaw-deps --chown=node:node /openclaw-build/openclaw.mjs .
 COPY --from=openclaw-deps --chown=node:node /openclaw-build/skills ./skills
 COPY --from=openclaw-deps --chown=node:node /openclaw-build/docs ./docs
+# P1 修复：拷贝 OpenClaw 的 src 目录（含运行时必需的 src/agents/templates/HEARTBEAT.md）
+# 体积仅 ~16KB，但必不可少：dist 中的代码会用相对路径定位 src/agents/templates 中的模板
+COPY --from=openclaw-deps --chown=node:node /openclaw-build/src ./src
+# P2 修复：补建 node_modules/.bin/openclaw 软链（pnpm install 流程未生成）
+# 兼容某些工具用 ./node_modules/.bin/openclaw 调用 CLI 的场景
+RUN mkdir -p /opt/openclaw/node_modules/.bin && \
+    ln -sf ../../openclaw.mjs /opt/openclaw/node_modules/.bin/openclaw && \
+    chmod +x /opt/openclaw/openclaw.mjs && \
+    chown -h node:node /opt/openclaw/node_modules/.bin/openclaw
 
 # 复制 FAQ-V2 应用（从阶段 2）
 WORKDIR /app
