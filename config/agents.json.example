@@ -1,0 +1,14 @@
+{
+  "agents": [
+    {
+      "id": "main",
+      "name": "FAQ分析专家",
+      "model": "your-model-provider/model-name",
+      "thinking": "high",
+      "timeout": 600,
+      "default": true
+    }
+  ],
+  "skillName": "faq-analysis",
+  "dataDir": "/data/tasks"
+}
