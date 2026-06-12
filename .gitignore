@@ -20,6 +20,7 @@ Thumbs.db
 .env
 .env.*
 !.env.example
+!.env.v2.example
 
 # Backup files
 *.bak
@@ -30,3 +31,4 @@ config/agents.json
 # Logs
 *.log
 npm-debug.log*
+*.env.v2
