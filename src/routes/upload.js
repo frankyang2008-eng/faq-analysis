@@ -1,0 +1,250 @@
+const express = require('express');
+const multer = require('multer');
+const path = require('path');
+const fs = require('fs');
+const { execSync } = require('child_process');
+const fileManager = require('../services/fileManager');
+const config = require('../utils/config');
+const { validateTaskId } = require('../middleware/validate');
+
+const router = express.Router();
+
+// 受保护文件名列表（ZIP 解压时不允许覆盖）
+const PROTECTED_FILES = ['original.md', 'faq.md', 'meta.json'];
+
+/**
+ * 检查文件是否为文本文件（非二进制）
+ * @param {string} filePath
+ * @returns {boolean}
+ */
+function isTextFile(filePath) {
+  const buffer = fs.readFileSync(filePath, { encoding: null });
+  const sample = buffer.slice(0, Math.min(8192, buffer.length));
+
+  // 检查是否包含 null bytes（二进制文件的特征）
+  for (let i = 0; i < sample.length; i++) {
+    if (sample[i] === 0) return false;
+  }
+  return true;
+}
+
+/**
+ * 磁盘空间预检查
+ * @param {number} minMB - 最小可用空间（MB）
+ * @returns {boolean}
+ */
+function checkDiskSpace(minMB = 500) {
+  try {
+    // Linux/Mac: df 命令获取可用空间
+    const output = execSync('df -m / | tail -1').toString();
+    const parts = output.trim().split(/\s+/);
+    const availableMB = parseInt(parts[3]);
+    return availableMB >= minMB;
+  } catch (e) {
+    console.error('Disk space check failed:', e.message);
+    return true; // 检查失败不阻断
+  }
+}
+
+// 配置 multer 存储
+const storage = multer.diskStorage({
+  destination: (req, file, cb) => {
+    // 临时存储，后续移动到正确位置
+    const tmpDir = path.join(config.dataDir, '_tmp');
+    if (!fs.existsSync(tmpDir)) fs.mkdirSync(tmpDir, { recursive: true });
+    cb(null, tmpDir);
+  },
+  filename: (req, file, cb) => {
+    // 保留原始文件名（处理中文）
+    const originalName = Buffer.from(file.originalname, 'latin1').toString('utf8');
+    cb(null, `${Date.now()}-${originalName}`);
+  }
+});
+
+// 文件类型白名单
+const ALLOWED_EXTENSIONS = ['.md', '.markdown', '.txt'];
+const ALLOWED_MIMES = ['text/markdown', 'text/plain', 'application/octet-stream'];
+
+const upload = multer({
+  storage,
+  limits: { fileSize: 50 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => {
+    const originalName = Buffer.from(file.originalname, 'latin1').toString('utf8');
+    const ext = path.extname(originalName).toLowerCase();
+
+    // 图片上传路由不检查扩展名（单独处理）
+    if (req.path.includes('/images')) {
+      return cb(null, true);
+    }
+
+    if (!ALLOWED_EXTENSIONS.includes(ext)) {
+      return cb(new Error(`File type not allowed: ${ext}. Only .md files are accepted.`));
+    }
+    cb(null, true);
+  }
+});
+
+// POST /api/upload - 创建新任务并上传文档
+router.post('/', upload.fields([
+  { name: 'original', maxCount: 1 },
+  { name: 'faq', maxCount: 1 }
+]), (req, res) => {
+  try {
+    // 磁盘空间预检查
+    if (!checkDiskSpace(500)) {
+      return res.status(507).json({ success: false, error: '服务器磁盘空间不足，请联系管理员' });
+    }
+
+    if (!req.files || !req.files.original || !req.files.faq) {
+      return res.status(400).json({ error: '请同时上传原始文档和FAQ文档' });
+    }
+
+    const originalFile = req.files.original[0];
+    const faqFile = req.files.faq[0];
+
+    // 解析原始文件名
+    const originalName = Buffer.from(originalFile.originalname, 'latin1').toString('utf8');
+    const faqName = Buffer.from(faqFile.originalname, 'latin1').toString('utf8');
+
+    // 创建任务
+    const taskId = fileManager.generateTaskId();
+    const meta = fileManager.createTask(taskId, originalName, faqName);
+    const taskDir = fileManager.getTaskDir(taskId);
+
+    // 文件内容验证（Magic Bytes 检查）：确保上传的是文本文件
+    if (!isTextFile(originalFile.path)) {
+      fs.unlinkSync(originalFile.path);
+      fs.unlinkSync(faqFile.path);
+      return res.status(400).json({ success: false, error: '原始文档不是有效的文本文件' });
+    }
+    if (!isTextFile(faqFile.path)) {
+      fs.unlinkSync(originalFile.path);
+      fs.unlinkSync(faqFile.path);
+      return res.status(400).json({ success: false, error: 'FAQ文档不是有效的文本文件' });
+    }
+
+    // 移动文件到任务目录
+    fs.renameSync(originalFile.path, path.join(taskDir, 'original.md'));
+    fs.renameSync(faqFile.path, path.join(taskDir, 'faq.md'));
+
+    // 检测图片引用
+    let imageRefs = null;
+    try {
+      const originalContent = fs.readFileSync(path.join(taskDir, 'original.md'), 'utf-8');
+      const faqContent = fs.readFileSync(path.join(taskDir, 'faq.md'), 'utf-8');
+
+      const originalDocRefs = fileManager.parseImageRefs(originalContent);
+      const faqDocRefs = fileManager.parseImageRefs(faqContent);
+
+      // 合并所有本地引用并去重（标准化后去重）
+      const allLocalRefsRaw = [...originalDocRefs.localRefs, ...faqDocRefs.localRefs];
+      const allLocalRefs = [...new Set(allLocalRefsRaw.map(r => r.replace(/^\.[\/\\]/, '')))];
+
+      // 提取第一级目录名
+      const requiredDirs = [...new Set(allLocalRefs
+        .map(r => r.split(/[\/\\]/)[0])
+        .filter(d => d && !d.includes('.'))
+      )];
+
+      imageRefs = {
+        hasLocalRefs: allLocalRefs.length > 0,
+        originalDoc: originalDocRefs,
+        faqDoc: faqDocRefs,
+        allLocalRefs,
+        requiredDirs
+      };
+    } catch (refErr) {
+      // 图片检测失败不阻断任务创建
+      console.error('Image refs detection error:', refErr);
+    }
+
+    res.json({ success: true, task: meta, imageRefs });
+  } catch (err) {
+    console.error('Upload error:', err);
+    const message = err.message && err.message.includes('File type not allowed') 
+      ? err.message 
+      : 'Upload failed';
+    res.status(500).json({ error: message });
+  }
+});
+
+// POST /api/upload/:taskId/images - 上传图片
+router.post('/:taskId/images', validateTaskId, upload.array('images', 100), (req, res) => {
+  try {
+    const { taskId } = req.params;
+    const meta = fileManager.getMeta(taskId);
+    if (!meta) return res.status(404).json({ error: '任务不存在' });
+
+    const taskDir = fileManager.getTaskDir(taskId);
+    const imagesDir = path.join(taskDir, 'images');
+    let imageCount = 0;
+
+    if (!req.files || req.files.length === 0) {
+      return res.status(400).json({ error: '请选择图片文件' });
+    }
+
+    for (const file of req.files) {
+      const originalName = Buffer.from(file.originalname, 'latin1').toString('utf8');
+
+      if (originalName.endsWith('.zip')) {
+        // 修复：严格布尔解析
+        const isDirectoryZip = req.body.isDirectoryZip === 'true' || req.body.isDirectoryZip === true;
+
+        if (isDirectoryZip) {
+          // 防止目录 ZIP 覆盖关键文件：检查 ZIP 内容
+          const AdmZip = require('adm-zip');
+          const zip = new AdmZip(file.path);
+          const entries = zip.getEntries();
+          const hasProtected = entries.some(entry => {
+            const basename = path.basename(entry.entryName);
+            return PROTECTED_FILES.includes(basename);
+          });
+          if (hasProtected) {
+            fs.unlinkSync(file.path);
+            return res.status(400).json({ success: false, error: 'ZIP 中包含受保护文件（original.md, faq.md, meta.json），不允许覆盖' });
+          }
+          // 目录 ZIP：解压到 taskDir（保留目录结构）
+          imageCount += fileManager.extractZipToDir(file.path, taskDir);
+        } else {
+          // 普通 ZIP：解压到 imagesDir（平铺）
+          imageCount += fileManager.extractZip(file.path, imagesDir);
+        }
+      } else {
+        // 普通图片文件
+        fs.renameSync(file.path, path.join(imagesDir, originalName));
+        imageCount++;
+      }
+    }
+
+    // 更新图片计数
+    const totalImages = fileManager.countImages(taskId);
+    fileManager.updateMeta(taskId, { imageCount: totalImages });
+
+    res.json({ success: true, imageCount: totalImages });
+  } catch (err) {
+    console.error('Image upload error:', err);
+    res.status(500).json({ error: '图片上传失败: ' + err.message });
+  }
+});
+
+// GET /api/upload/:taskId/images/validate - 验证图片完整性
+router.get('/:taskId/images/validate', validateTaskId, (req, res) => {
+  try {
+    const { taskId } = req.params;
+    const meta = fileManager.getMeta(taskId);
+    if (!meta) return res.status(404).json({ error: '任务不存在' });
+
+    const result = fileManager.validateImageCompleteness(taskId);
+    res.json({
+      complete: result.missing.length === 0,
+      missing: result.missing,
+      found: result.found,
+      total: result.total
+    });
+  } catch (err) {
+    console.error('Validate images error:', err);
+    res.status(500).json({ error: '验证失败: ' + err.message });
+  }
+});
+
+module.exports = router;

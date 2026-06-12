@@ -1,0 +1,233 @@
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const config = require('../utils/config');
+
+const CONFIG_FILE = path.join(config.configDir, 'agents.json');
+const lockFile = CONFIG_FILE + '.lock';
+
+/**
+ * Agent 配置 Schema 验证
+ * @param {object} agent
+ * @returns {string[]} 错误消息数组
+ */
+function validateAgentConfig(agent) {
+  const errors = [];
+
+  if (!agent.id || typeof agent.id !== 'string') {
+    errors.push('Agent ID is required and must be a string');
+  }
+
+  if (!agent.model || typeof agent.model !== 'string') {
+    errors.push('Model is required and must be a string');
+  }
+
+  if (agent.timeout !== undefined) {
+    const timeout = parseInt(agent.timeout);
+    if (isNaN(timeout) || timeout < 60 || timeout > 1800) {
+      errors.push('Timeout must be between 60 and 1800 seconds');
+    }
+  }
+
+  const validThinking = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'adaptive', 'max'];
+  if (agent.thinking && !validThinking.includes(agent.thinking)) {
+    errors.push(`Thinking must be one of: ${validThinking.join(', ')}`);
+  }
+
+  return errors;
+}
+
+/**
+ * 获取文件锁（简单 busy-wait 实现）
+ * @param {number} maxWaitMs - 最大等待毫秒数
+ */
+function acquireLock(maxWaitMs = 5000) {
+  const start = Date.now();
+  while (fs.existsSync(lockFile)) {
+    if (Date.now() - start > maxWaitMs) {
+      throw new Error('Config file lock timeout');
+    }
+    // busy wait 50ms
+    const end = Date.now() + 50;
+    while (Date.now() < end) {}
+  }
+  fs.writeFileSync(lockFile, process.pid.toString());
+}
+
+/**
+ * 释放文件锁
+ */
+function releaseLock() {
+  try { fs.unlinkSync(lockFile); } catch (e) {}
+}
+
+/**
+ * 配置变更前自动备份
+ */
+function backupConfig() {
+  const backupPath = CONFIG_FILE + '.bak';
+  if (fs.existsSync(CONFIG_FILE)) {
+    fs.copyFileSync(CONFIG_FILE, backupPath);
+  }
+}
+
+/**
+ * 读取完整配置对象
+ */
+function getConfig() {
+  const raw = fs.readFileSync(CONFIG_FILE, 'utf-8');
+  return JSON.parse(raw);
+}
+
+/**
+ * 保存完整配置对象（内部使用，带锁和备份）
+ */
+function _saveConfig(configObj) {
+  acquireLock();
+  try {
+    backupConfig();
+    fs.writeFileSync(CONFIG_FILE, JSON.stringify(configObj, null, 2) + '\n', 'utf-8');
+  } finally {
+    releaseLock();
+  }
+}
+
+/**
+ * 返回 agents 数组
+ */
+function getAgents() {
+  const cfg = getConfig();
+  return cfg.agents || [];
+}
+
+/**
+ * 按 ID 获取单个 Agent
+ */
+function getAgent(id) {
+  if (!id) throw new Error('Agent id 不能为空');
+  const agents = getAgents();
+  return agents.find(a => a.id === id) || null;
+}
+
+/**
+ * 返回 default:true 的 Agent（如果没有则返回第一个）
+ */
+function getDefaultAgent() {
+  const agents = getAgents();
+  if (agents.length === 0) return null;
+  return agents.find(a => a.default === true) || agents[0];
+}
+
+/**
+ * 保存完整 agents 数组（保留其他配置字段不变）
+ */
+function saveAgents(agents) {
+  if (!Array.isArray(agents) || agents.length === 0) {
+    throw new Error('agents 数组不能为空');
+  }
+  const cfg = getConfig();
+  cfg.agents = agents;
+  _saveConfig(cfg);
+}
+
+/**
+ * 添加一个 Agent（自动去重 id，带 schema 验证）
+ */
+function addAgent(agent) {
+  if (!agent || !agent.id) {
+    throw new Error('Agent 必须包含有效的 id');
+  }
+
+  // Schema 验证
+  const validationErrors = validateAgentConfig(agent);
+  if (validationErrors.length > 0) {
+    throw new Error(`Agent 配置验证失败: ${validationErrors.join('; ')}`);
+  }
+
+  const cfg = getConfig();
+  const agents = cfg.agents || [];
+  // 去重：如果已存在相同 id 则抛出错误
+  if (agents.some(a => a.id === agent.id)) {
+    throw new Error(`Agent id "${agent.id}" 已存在`);
+  }
+  agents.push(agent);
+  cfg.agents = agents;
+  _saveConfig(cfg);
+  return agent;
+}
+
+/**
+ * 更新指定 Agent 的字段（带 schema 验证）
+ */
+function updateAgent(id, data) {
+  if (!id) throw new Error('Agent id 不能为空');
+  const cfg = getConfig();
+  const agents = cfg.agents || [];
+  const index = agents.findIndex(a => a.id === id);
+  if (index === -1) {
+    throw new Error(`Agent "${id}" 不存在`);
+  }
+  // 合并字段，不允许修改 id
+  const merged = { ...agents[index], ...data, id };
+
+  // Schema 验证
+  const validationErrors = validateAgentConfig(merged);
+  if (validationErrors.length > 0) {
+    throw new Error(`Agent 配置验证失败: ${validationErrors.join('; ')}`);
+  }
+
+  agents[index] = merged;
+  cfg.agents = agents;
+  _saveConfig(cfg);
+  return agents[index];
+}
+
+/**
+ * 删除指定 Agent（不允许删除最后一个）
+ */
+function deleteAgent(id) {
+  if (!id) throw new Error('Agent id 不能为空');
+  const cfg = getConfig();
+  const agents = cfg.agents || [];
+  if (agents.length <= 1) {
+    throw new Error('不允许删除最后一个 Agent');
+  }
+  const index = agents.findIndex(a => a.id === id);
+  if (index === -1) {
+    throw new Error(`Agent "${id}" 不存在`);
+  }
+  agents.splice(index, 1);
+  cfg.agents = agents;
+  _saveConfig(cfg);
+}
+
+/**
+ * 返回 skillName
+ */
+function getSkillName() {
+  const cfg = getConfig();
+  return cfg.skillName || '';
+}
+
+/**
+ * 返回 dataDir
+ */
+function getDataDir() {
+  const cfg = getConfig();
+  return cfg.dataDir || '';
+}
+
+module.exports = {
+  getConfig,
+  getAgents,
+  getAgent,
+  getDefaultAgent,
+  saveAgents,
+  addAgent,
+  updateAgent,
+  deleteAgent,
+  getSkillName,
+  getDataDir,
+  validateAgentConfig
+};

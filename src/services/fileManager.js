@@ -1,0 +1,390 @@
+const fs = require('fs');
+const path = require('path');
+const AdmZip = require('adm-zip');
+const config = require('../utils/config');
+
+class FileManager {
+  constructor() {
+    this.dataDir = config.dataDir;
+    this._ensureDir(this.dataDir);
+  }
+
+  _ensureDir(dir) {
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+  }
+
+  generateTaskId() {
+    const date = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+    const existing = fs.readdirSync(this.dataDir)
+      .filter(d => d.startsWith(`task-${date}`));
+    const seq = String(existing.length + 1).padStart(3, '0');
+    return `task-${date}-${seq}`;
+  }
+
+  createTask(taskId, originalName, faqName) {
+    const taskDir = path.join(this.dataDir, taskId);
+    this._ensureDir(taskDir);
+    this._ensureDir(path.join(taskDir, 'images'));
+    this._ensureDir(path.join(taskDir, 'output'));
+
+    const meta = {
+      id: taskId,
+      status: 'pending',
+      createdAt: new Date().toISOString(),
+      originalDoc: originalName,
+      faqDoc: faqName,
+      imageCount: 0,
+      triggeredAt: null,
+      completedAt: null,
+      serverPath: path.join(this.dataDir, taskId)
+    };
+
+    this._writeMeta(taskId, meta);
+    return meta;
+  }
+
+  _writeMeta(taskId, meta) {
+    const metaPath = path.join(this.dataDir, taskId, 'meta.json');
+    fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2), 'utf-8');
+  }
+
+  getMeta(taskId) {
+    const metaPath = path.join(this.dataDir, taskId, 'meta.json');
+    if (!fs.existsSync(metaPath)) return null;
+    return JSON.parse(fs.readFileSync(metaPath, 'utf-8'));
+  }
+
+  updateMeta(taskId, updates) {
+    const meta = this.getMeta(taskId);
+    if (!meta) return null;
+    Object.assign(meta, updates);
+    this._writeMeta(taskId, meta);
+    return meta;
+  }
+
+  listTasks() {
+    if (!fs.existsSync(this.dataDir)) return [];
+    return fs.readdirSync(this.dataDir)
+      .filter(d => d.startsWith('task-'))
+      .map(d => this.getMeta(d))
+      .filter(Boolean)
+      .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+  }
+
+  getTaskDir(taskId) {
+    return path.join(this.dataDir, taskId);
+  }
+
+  _isValidTaskId(taskId) {
+    return /^task-\d{8}-\d{3}$/.test(taskId);
+  }
+
+  extractZip(zipPath, destDir, maxSizeMB = 200, maxFiles = 500) {
+    const zip = new AdmZip(zipPath);
+    const entries = zip.getEntries();
+    const MAX_SIZE = maxSizeMB * 1024 * 1024;
+    const MAX_SINGLE_FILE = 50 * 1024 * 1024; // 50MB per file
+    const MAX_COMPRESSION_RATIO = 50;
+
+    // 预检查：总大小和文件数
+    let totalSize = 0;
+    let totalCompressedSize = 0;
+    let fileCount = 0;
+
+    for (const entry of entries) {
+      if (entry.isDirectory) continue;
+
+      // 检查 ZIP 内路径遍历
+      const entryPath = path.normalize(entry.entryName);
+      if (entryPath.startsWith('..') || path.isAbsolute(entryPath)) {
+        fs.unlinkSync(zipPath);
+        throw new Error('ZIP contains invalid path: ' + entry.entryName);
+      }
+
+      totalSize += entry.header.size;
+      totalCompressedSize += entry.header.compressedSize || entry.header.size;
+      fileCount++;
+
+      if (totalSize > MAX_SIZE) {
+        fs.unlinkSync(zipPath);
+        throw new Error(`ZIP extraction exceeds size limit (${maxSizeMB}MB)`);
+      }
+
+      if (fileCount > maxFiles) {
+        fs.unlinkSync(zipPath);
+        throw new Error(`ZIP contains too many files (max: ${maxFiles})`);
+      }
+    }
+
+    // 压缩比检查
+    if (totalCompressedSize > 0 && (totalSize / totalCompressedSize) > MAX_COMPRESSION_RATIO) {
+      fs.unlinkSync(zipPath);
+      throw new Error('ZIP compression ratio too high (potential zip bomb)');
+    }
+
+    // 安全解压（逐文件解压以检查单文件大小）
+    for (const entry of entries) {
+      if (entry.isDirectory) continue;
+
+      // 跳过超大单文件
+      if (entry.header.size > MAX_SINGLE_FILE) {
+        console.warn(`[ZIP] Skipping oversized file: ${entry.entryName} (${(entry.header.size / 1024 / 1024).toFixed(1)}MB > 50MB)`);
+        continue;
+      }
+
+      const targetPath = path.join(destDir, entry.entryName);
+      const targetDir = path.dirname(targetPath);
+      if (!fs.existsSync(targetDir)) {
+        fs.mkdirSync(targetDir, { recursive: true });
+      }
+      fs.writeFileSync(targetPath, entry.getData());
+    }
+
+    // 删除临时 zip 文件
+    fs.unlinkSync(zipPath);
+    // 计算图片数量
+    return fs.readdirSync(destDir).filter(f =>
+      /\.(jpg|jpeg|png|gif|bmp|webp)$/i.test(f)
+    ).length;
+  }
+
+  /**
+   * 解压目录 ZIP 到指定目录，保留目录结构
+   * 用于目录上传模式，解压到 taskDir 以保留 images/subfolder/pic.jpg 结构
+   * @param {string} zipPath - ZIP 文件路径
+   * @param {string} baseDir - 解压目标目录（taskDir）
+   * @param {number} maxSizeMB - 最大解压大小（MB）
+   * @param {number} maxFiles - 最大文件数
+   * @returns {number} 解压的图片数量
+   */
+  extractZipToDir(zipPath, baseDir, maxSizeMB = 200, maxFiles = 500) {
+    const zip = new AdmZip(zipPath);
+    const entries = zip.getEntries();
+    const MAX_SIZE = maxSizeMB * 1024 * 1024;
+    const MAX_SINGLE_FILE = 50 * 1024 * 1024; // 50MB per file
+    const MAX_COMPRESSION_RATIO = 50;
+    const IMAGE_REGEX = /\.(jpg|jpeg|png|gif|bmp|webp)$/i;
+
+    // 预检查：总大小和文件数
+    let totalSize = 0;
+    let totalCompressedSize = 0;
+    let fileCount = 0;
+    let imageCount = 0;
+
+    for (const entry of entries) {
+      if (entry.isDirectory) continue;
+
+      // 检查 ZIP 内路径遍历
+      const entryPath = path.normalize(entry.entryName);
+      if (entryPath.startsWith('..') || path.isAbsolute(entryPath)) {
+        fs.unlinkSync(zipPath);
+        throw new Error('ZIP contains invalid path: ' + entry.entryName);
+      }
+
+      totalSize += entry.header.size;
+      totalCompressedSize += entry.header.compressedSize || entry.header.size;
+      fileCount++;
+
+      if (totalSize > MAX_SIZE) {
+        fs.unlinkSync(zipPath);
+        throw new Error(`ZIP extraction exceeds size limit (${maxSizeMB}MB)`);
+      }
+
+      if (fileCount > maxFiles) {
+        fs.unlinkSync(zipPath);
+        throw new Error(`ZIP contains too many files (max: ${maxFiles})`);
+      }
+
+      if (IMAGE_REGEX.test(entry.entryName)) {
+        imageCount++;
+      }
+    }
+
+    // 压缩比检查
+    if (totalCompressedSize > 0 && (totalSize / totalCompressedSize) > MAX_COMPRESSION_RATIO) {
+      fs.unlinkSync(zipPath);
+      throw new Error('ZIP compression ratio too high (potential zip bomb)');
+    }
+
+    // 安全解压（逐文件解压以检查单文件大小）
+    for (const entry of entries) {
+      if (entry.isDirectory) continue;
+
+      // 跳过超大单文件
+      if (entry.header.size > MAX_SINGLE_FILE) {
+        console.warn(`[ZIP] Skipping oversized file: ${entry.entryName} (${(entry.header.size / 1024 / 1024).toFixed(1)}MB > 50MB)`);
+        if (IMAGE_REGEX.test(entry.entryName)) {
+          imageCount--;
+        }
+        continue;
+      }
+
+      const targetPath = path.join(baseDir, entry.entryName);
+      const targetDir = path.dirname(targetPath);
+      if (!fs.existsSync(targetDir)) {
+        fs.mkdirSync(targetDir, { recursive: true });
+      }
+      fs.writeFileSync(targetPath, entry.getData());
+    }
+
+    // 删除临时 zip 文件
+    fs.unlinkSync(zipPath);
+
+    return imageCount;
+  }
+
+  countImages(taskId) {
+    const imgDir = path.join(this.dataDir, taskId, 'images');
+    if (!fs.existsSync(imgDir)) return 0;
+    return this._countImagesRecursive(imgDir);
+  }
+
+  /**
+   * 递归统计目录中的图片文件数量
+   * @param {string} dir - 目录路径
+   * @returns {number}
+   */
+  _countImagesRecursive(dir) {
+    let count = 0;
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (entry.isDirectory()) {
+        count += this._countImagesRecursive(path.join(dir, entry.name));
+      } else if (/\.(jpg|jpeg|png|gif|bmp|webp)$/i.test(entry.name)) {
+        count++;
+      }
+    }
+    return count;
+  }
+
+  checkOutput(taskId) {
+    const outputDir = path.join(this.dataDir, taskId, 'output');
+    if (!fs.existsSync(outputDir)) return { hasOutput: false, files: [] };
+    const files = fs.readdirSync(outputDir).filter(f => f.endsWith('.md'));
+    return { hasOutput: files.length > 0, files };
+  }
+
+  getOutputContent(taskId, filename) {
+    // 验证 taskId 格式
+    if (!this._isValidTaskId(taskId)) {
+      throw new Error('Invalid taskId format');
+    }
+
+    // 构建安全路径
+    const baseDir = path.resolve(this.dataDir, taskId, 'output');
+    const filePath = path.resolve(baseDir, filename);
+
+    // 确保 filePath 在 baseDir 内（防止路径遍历）
+    if (!filePath.startsWith(baseDir + path.sep)) {
+      throw new Error('Access denied: path traversal detected');
+    }
+
+    if (!fs.existsSync(filePath)) return null;
+
+    // 确保 filePath 指向文件而非目录
+    if (!fs.statSync(filePath).isFile()) {
+      throw new Error('Access denied: not a file');
+    }
+
+    return fs.readFileSync(filePath, 'utf-8');
+  }
+
+  deleteTask(taskId) {
+    if (!this._isValidTaskId(taskId)) {
+      throw new Error('Invalid taskId format');
+    }
+    const taskDir = path.join(this.dataDir, taskId);
+    if (fs.existsSync(taskDir)) {
+      fs.rmSync(taskDir, { recursive: true, force: true });
+    }
+  }
+
+  /**
+   * 解析 Markdown 文件中的图片引用
+   * @param {string} content - Markdown 文件内容
+   * @returns {{ localRefs: string[], urlRefs: string[] }}
+   */
+  parseImageRefs(content) {
+    const localRefs = [];
+    const urlRefs = [];
+
+    // Markdown 格式: ![alt](path)
+    const mdRegex = /!\[[^\]]*\]\(([^)]+)\)/g;
+    let match;
+    while ((match = mdRegex.exec(content)) !== null) {
+      const ref = match[1].trim();
+      if (/^https?:\/\//i.test(ref)) {
+        urlRefs.push(ref);
+      } else {
+        localRefs.push(ref);
+      }
+    }
+
+    // HTML 格式: <img src="path">
+    const htmlRegex = /<img[^>]+src=["']([^"']+)["'][^>]*>/gi;
+    while ((match = htmlRegex.exec(content)) !== null) {
+      const ref = match[1].trim();
+      if (/^https?:\/\//i.test(ref)) {
+        urlRefs.push(ref);
+      } else {
+        localRefs.push(ref);
+      }
+    }
+
+    return { localRefs, urlRefs };
+  }
+
+  /**
+   * 标准化本地图片路径（去除开头的 ./）
+   * @param {string} refPath
+   * @returns {string}
+   */
+  _normalizePath(refPath) {
+    return refPath.replace(/^\.[\/\\]/, '');
+  }
+
+  /**
+   * 验证任务目录中是否包含所有被引用的本地图片
+   * @param {string} taskId
+   * @returns {{ missing: string[], found: string[], total: number }}
+   */
+  validateImageCompleteness(taskId) {
+    const taskDir = path.join(this.dataDir, taskId);
+    const missing = [];
+    const found = [];
+
+    // 读取 original.md 和 faq.md 的图片引用
+    let allLocalRefs = [];
+    const originalPath = path.join(taskDir, 'original.md');
+    const faqPath = path.join(taskDir, 'faq.md');
+
+    if (fs.existsSync(originalPath)) {
+      const content = fs.readFileSync(originalPath, 'utf-8');
+      const refs = this.parseImageRefs(content);
+      allLocalRefs = allLocalRefs.concat(refs.localRefs);
+    }
+    if (fs.existsSync(faqPath)) {
+      const content = fs.readFileSync(faqPath, 'utf-8');
+      const refs = this.parseImageRefs(content);
+      allLocalRefs = allLocalRefs.concat(refs.localRefs);
+    }
+
+    // 去重（标准化后去重）
+    const uniqueRefs = [...new Set(allLocalRefs.map(r => this._normalizePath(r)))];
+
+    for (const ref of uniqueRefs) {
+      const fullPath = path.join(taskDir, ref);
+      if (fs.existsSync(fullPath)) {
+        found.push(ref);
+      } else {
+        missing.push(ref);
+      }
+    }
+
+    return { missing, found, total: uniqueRefs.length };
+  }
+}
+
+module.exports = new FileManager();
