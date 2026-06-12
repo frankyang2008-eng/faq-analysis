@@ -1,0 +1,29 @@
+{
+  "name": "faq-upload-platform",
+  "version": "1.0.0",
+  "description": "FAQ文档对比分析 Web上传平台",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "nodemon src/server.js",
+    "test": "jest --runInBand --forceExit",
+    "test:coverage": "jest --coverage --runInBand --forceExit",
+    "test:security": "jest tests/security/ --runInBand --forceExit",
+    "test:unit": "jest tests/unit/ --runInBand --forceExit",
+    "test:integration": "jest tests/integration/ --runInBand --forceExit"
+  },
+  "dependencies": {
+    "@larksuiteoapi/node-sdk": "^1.28.0",
+    "adm-zip": "^0.5.10",
+    "cors": "^2.8.5",
+    "express": "^4.18.2",
+    "express-rate-limit": "^7.1.0",
+    "multer": "^1.4.5-lts.1",
+    "uuid": "^10.0.0"
+  },
+  "devDependencies": {
+    "jest": "^30.4.2",
+    "nodemon": "^3.0.2",
+    "supertest": "^7.2.2"
+  }
+}

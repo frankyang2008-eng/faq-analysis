@@ -1,0 +1,17 @@
+services:
+  faq-platform:
+    build: .
+    volumes:
+      - /usrdata/faq-analysis-platform/tasks:/data/tasks
+      - ./config:/app/config
+      # OpenClaw: 挂载包目录和配置（容器内通过 Dockerfile 创建符号链接）
+      - /usr/lib/node_modules/openclaw:/usr/lib/node_modules/openclaw:ro
+      - /usrdata/faq-analysis-platform/openclaw-config:/home/appuser/.openclaw
+    network_mode: host
+    environment:
+      - PORT=3001
+      - DATA_DIR=/data/tasks
+      - NODE_ENV=production
+      - HOST_DATA_DIR=/usrdata/faq-analysis-platform/tasks
+      - API_KEY=${API_KEY}
+    restart: unless-stopped
