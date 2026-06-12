@@ -1,0 +1,818 @@
+// FAQ文档对比分析平台 - Alpine.js 应用
+document.addEventListener('alpine:init', () => {
+  Alpine.data('faqApp', () => ({
+    // 认证状态
+    apiKey: localStorage.getItem('faq-api-key') || '',
+    authenticated: false,
+    authError: '',
+    authLoading: false,
+
+    // 视图状态
+    currentView: 'upload', // 'upload' | 'tasks' | 'settings'
+    tasks: [],
+    currentTask: null,
+    outputContent: '',
+    outputFiles: [],
+    docViewerOpen: false,
+    docViewerTitle: '',
+    docViewerContent: '',
+    docViewerLoading: false,
+    selectedTaskId: null,
+    detailTab: 'result',
+    sessionEvents: [],
+    sessionLoading: false,
+    sessionMessage: '',
+    taskListCollapsed: false,
+    loading: false,
+
+    // 上传文件
+    originalFile: null,
+    faqFile: null,
+
+    // 原始文档图片
+    originalImageFiles: [],
+    originalDirectoryFiles: [],
+    originalDirPacking: false,
+    originalDirPackingStatus: '',
+
+    // FAQ文档图片
+    faqImageFiles: [],
+    faqDirectoryFiles: [],
+    faqDirPacking: false,
+    faqDirPackingStatus: '',
+
+    // 上传进度
+    uploadStatus: '',
+
+    // 图片引用检测状态
+    imageRefsDetected: false,
+    detectedImageRefs: null,
+    currentTaskId: null,
+    imageValidationResult: null,
+    imageValidating: false,
+
+    // 拖拽状态
+    dragover: { original: false, faq: false },
+
+    // Agent 相关
+    agents: [],
+    selectedAgent: '',
+    settingsAgents: [],
+    showAddForm: false,
+    newAgent: { id: '', name: '', model: '', thinking: 'high', timeout: 600, default: false },
+
+    // 向导状态
+    currentStep: 1,
+    totalSteps: 2,
+    stepConfig: [
+      { num: 1, title: '上传原始文档', subtitle: '技术参考文档（.md 格式）' },
+      { num: 2, title: '上传FAQ文档', subtitle: '待分析的FAQ文档（.md 格式）' },
+    ],
+
+    // 初始化
+    init() {
+      if (this.apiKey) {
+        this.verifyApiKey();
+      }
+    },
+
+    // 带认证的 fetch 包装
+    async apiFetch(url, options = {}) {
+      const headers = {
+        ...(options.headers || {})
+      };
+      if (this.apiKey) {
+        headers['X-API-Key'] = this.apiKey;
+      }
+
+      const res = await fetch(url, { ...options, headers });
+
+      if (res.status === 401) {
+        this.apiKey = '';
+        this.authenticated = false;
+        localStorage.removeItem('faq-api-key');
+        throw new Error('认证失败，请重新输入 API Key');
+      }
+
+      return res;
+    },
+
+    // 验证 API Key
+    async verifyApiKey() {
+      this.authLoading = true;
+      this.authError = '';
+      try {
+        const res = await fetch('/api/auth/verify', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-API-Key': this.apiKey
+          }
+        });
+        const data = await res.json();
+        if (data.valid) {
+          localStorage.setItem('faq-api-key', this.apiKey);
+          this.authenticated = true;
+          this.loadTasks();
+          this.loadAgents();
+        } else {
+          this.authError = 'API Key 无效，请检查后重试';
+        }
+      } catch (e) {
+        this.authError = '验证失败: ' + e.message;
+      } finally {
+        this.authLoading = false;
+      }
+    },
+
+    // 登出
+    logout() {
+      this.apiKey = '';
+      this.authenticated = false;
+      localStorage.removeItem('faq-api-key');
+    },
+
+    // 加载任务列表
+    async loadTasks() {
+      try {
+        const res = await this.apiFetch('/api/tasks');
+        const data = await res.json();
+        if (data.success) {
+          this.tasks = data.tasks || [];
+        }
+      } catch (e) {
+        console.error('加载任务列表失败:', e);
+      }
+    },
+
+    // 创建任务并上传文档
+    async createTask() {
+      if (!this.originalFile || !this.faqFile) {
+        alert('请选择原始文档和FAQ文档');
+        return;
+      }
+
+      this.loading = true;
+      this.uploadStatus = '正在上传文档...';
+      try {
+        // 1. 上传文档
+        const formData = new FormData();
+        formData.append('original', this.originalFile);
+        formData.append('faq', this.faqFile);
+
+        const res = await this.apiFetch('/api/upload', { method: 'POST', body: formData });
+        const data = await res.json();
+
+        if (!data.success) throw new Error(data.error || '上传失败');
+
+        const taskId = data.task.id;
+
+        // 2. 上传原始文档图片（如有）
+        if (this.originalImageFiles.length > 0) {
+          this.uploadStatus = '正在上传原始文档图片...';
+          const imgForm = new FormData();
+          for (const f of this.originalImageFiles) {
+            imgForm.append('images', f);
+          }
+          if (this.originalImageFiles.length === 1 && this.originalImageFiles[0].name === '__directory_upload__.zip') {
+            imgForm.append('isDirectoryZip', 'true');
+          }
+          await this.apiFetch(`/api/upload/${taskId}/images`, { method: 'POST', body: imgForm });
+        }
+
+        // 3. 上传FAQ文档图片（如有）
+        if (this.faqImageFiles.length > 0) {
+          this.uploadStatus = '正在上传FAQ文档图片...';
+          const imgForm = new FormData();
+          for (const f of this.faqImageFiles) {
+            imgForm.append('images', f);
+          }
+          if (this.faqImageFiles.length === 1 && this.faqImageFiles[0].name === '__directory_upload__.zip') {
+            imgForm.append('isDirectoryZip', 'true');
+          }
+          await this.apiFetch(`/api/upload/${taskId}/images`, { method: 'POST', body: imgForm });
+        }
+
+        // 4. 检查图片引用
+        if (data.imageRefs && data.imageRefs.hasLocalRefs &&
+            this.originalImageFiles.length === 0 && this.faqImageFiles.length === 0) {
+          // 有图片引用但未上传图片 → 提示用户
+          this.imageRefsDetected = true;
+          this.detectedImageRefs = data.imageRefs;
+          this.currentTaskId = taskId;
+          this.uploadStatus = '';
+          this.loading = false;
+          return;
+        }
+
+        // 5. 完成
+        this.uploadStatus = '任务创建成功！';
+        this.resetUploadForm();
+        await this.loadTasks();
+        this.currentView = 'tasks';
+      } catch (e) {
+        alert('上传失败: ' + e.message);
+      } finally {
+        this.loading = false;
+        this.uploadStatus = '';
+      }
+    },
+
+    // 重置上传表单
+    resetUploadForm() {
+      this.originalFile = null;
+      this.faqFile = null;
+      this.originalImageFiles = [];
+      this.originalDirectoryFiles = [];
+      this.originalDirPacking = false;
+      this.originalDirPackingStatus = '';
+      this.faqImageFiles = [];
+      this.faqDirectoryFiles = [];
+      this.faqDirPacking = false;
+      this.faqDirPackingStatus = '';
+      this.uploadStatus = '';
+      this.imageRefsDetected = false;
+      this.detectedImageRefs = null;
+      this.currentTaskId = null;
+      this.imageValidationResult = null;
+      this.currentStep = 1;
+    },
+
+    // 上传图片并验证（图片检测后使用）
+    async uploadImagesForTask() {
+      if (!this.currentTaskId) {
+        alert('请选择图片文件');
+        return;
+      }
+      const imageFiles = this.originalImageFiles.length > 0 ? this.originalImageFiles : this.faqImageFiles;
+      if (imageFiles.length === 0) {
+        alert('请选择图片文件');
+        return;
+      }
+
+      this.loading = true;
+      try {
+        const imgForm = new FormData();
+        for (const f of imageFiles) {
+          imgForm.append('images', f);
+        }
+
+        // 如果是目录上传（文件名为 __directory_upload__.zip），标记为目录 ZIP
+        if (imageFiles.length === 1 && imageFiles[0].name === '__directory_upload__.zip') {
+          imgForm.append('isDirectoryZip', 'true');
+        }
+
+        const res = await this.apiFetch(`/api/upload/${this.currentTaskId}/images`, {
+          method: 'POST',
+          body: imgForm
+        });
+        const data = await res.json();
+        if (data.success) {
+          // 上传后自动验证
+          await this.validateImages();
+        } else {
+          alert('图片上传失败: ' + (data.error || '未知错误'));
+        }
+      } catch (e) {
+        alert('上传失败: ' + e.message);
+      } finally {
+        this.loading = false;
+      }
+    },
+
+    // 验证图片完整性
+    async validateImages() {
+      if (!this.currentTaskId) return;
+      this.imageValidating = true;
+      try {
+        const res = await this.apiFetch(`/api/upload/${this.currentTaskId}/images/validate`);
+        const data = await res.json();
+        this.imageValidationResult = data;
+      } catch (e) {
+        alert('验证失败: ' + e.message);
+      } finally {
+        this.imageValidating = false;
+      }
+    },
+
+    // 完成任务创建（图片验证通过后）
+    async finishTaskCreation() {
+      this.resetUploadForm();
+      await this.loadTasks();
+      this.currentView = 'tasks';
+    },
+
+    // 跳过图片引用警告
+    async skipImageWarning() {
+      this.imageRefsDetected = false;
+      this.resetUploadForm();
+      await this.loadTasks();
+      this.currentView = 'tasks';
+    },
+
+    // 触发分析
+    async triggerAnalysis(taskId) {
+      try {
+        const res = await this.apiFetch(`/api/trigger/${taskId}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ agentId: this.selectedAgent || undefined })
+        });
+
+        // 处理 429 队列已满
+        if (res.status === 429) {
+          const data = await res.json();
+          alert('⚠️ ' + (data.error || '该 Agent 队列已满，请稍后再试'));
+          return;
+        }
+
+        const data = await res.json();
+        if (data.success) {
+          await this.loadTasks();
+          if (this.selectedTaskId === taskId) {
+            await this.selectTask(taskId);
+          }
+
+          // 展示队列/开始提示
+          if (data.status === 'queued') {
+            const position = typeof data.position === 'number' ? data.position : 0;
+            if (position > 0) {
+              // 有其他任务在前面排队
+              const msg = `任务已加入队列，当前排在第 ${position + 1} 位，请耐心等待`;
+              this._showToast(msg, 'info');
+            } else {
+              // 排在第一位，即将执行
+              this._showToast('任务已加入队列，即将开始分析', 'info');
+            }
+          } else {
+            this._showToast('任务已开始分析', 'success');
+          }
+
+          if (data.warning) {
+            alert(data.warning + (data.manualMessage ? '\n\n手动消息：\n' + data.manualMessage : ''));
+          }
+          // 开始轮询状态
+          this.startPolling(taskId);
+        } else {
+          alert('触发分析失败: ' + (data.error || '未知错误'));
+        }
+      } catch (e) {
+        alert('触发失败: ' + e.message);
+      }
+    },
+
+    // 简易 Toast 提示（非阻断式）
+    _showToast(message, type = 'info') {
+      const colors = {
+        info: { bg: 'rgba(0, 122, 255, 0.9)', icon: 'ℹ️' },
+        success: { bg: 'rgba(52, 199, 89, 0.9)', icon: '✅' },
+        warning: { bg: 'rgba(255, 149, 0, 0.9)', icon: '⚠️' }
+      };
+      const style = colors[type] || colors.info;
+      const toast = document.createElement('div');
+      toast.style.cssText = `
+        position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
+        background: ${style.bg}; color: #fff; padding: 10px 20px; border-radius: 12px;
+        font-size: 13px; font-weight: 500; z-index: 9999; white-space: nowrap;
+        box-shadow: 0 4px 20px rgba(0,0,0,0.15); backdrop-filter: blur(10px);
+        transition: opacity 0.3s ease;
+      `;
+      toast.textContent = style.icon + ' ' + message;
+      document.body.appendChild(toast);
+      setTimeout(() => {
+        toast.style.opacity = '0';
+        setTimeout(() => toast.remove(), 300);
+      }, 3500);
+    },
+
+    // 删除任务
+    async deleteTask(taskId) {
+      if (!confirm('确定要删除此任务吗？删除后无法恢复。')) return;
+      try {
+        const res = await this.apiFetch(`/api/tasks/${taskId}`, { method: 'DELETE' });
+        const data = await res.json();
+        if (data.success) {
+          if (this.selectedTaskId === taskId) {
+            this.selectedTaskId = null;
+            this.currentTask = null;
+          }
+          await this.loadTasks();
+        } else {
+          alert('删除失败: ' + (data.error || '未知错误'));
+        }
+      } catch (e) {
+        alert('删除失败: ' + e.message);
+      }
+    },
+
+    // 轮询检查状态
+    startPolling(taskId) {
+      const poll = setInterval(async () => {
+        try {
+          const res = await this.apiFetch(`/api/tasks/${taskId}`);
+          const data = await res.json();
+          if (data.task && data.task.status === 'completed') {
+            clearInterval(poll);
+            await this.loadTasks();
+            if (this.selectedTaskId === taskId) {
+              await this.selectTask(taskId);
+            }
+          } else if (data.task && data.task.status === 'failed') {
+            clearInterval(poll);
+            await this.loadTasks();
+            if (this.selectedTaskId === taskId) {
+              this.currentTask = data.task;
+            }
+          } else if (data.task && (data.task.status === 'queued' || data.task.status === 'analyzing')) {
+            // queued/analyzing 继续轮询，同步更新当前任务信息（队列位置等）
+            await this.loadTasks();
+            if (this.selectedTaskId === taskId) {
+              this.currentTask = data.task;
+            }
+          }
+        } catch (e) {
+          console.error('轮询失败:', e);
+        }
+      }, 10000);
+    },
+
+    // 选中任务并加载详情
+    async selectTask(taskId) {
+      this.selectedTaskId = taskId;
+      this.detailTab = 'result';
+      this.sessionEvents = [];
+      this.sessionMessage = '';
+
+      try {
+        const res = await this.apiFetch('/api/tasks/' + taskId);
+        const data = await res.json();
+        this.currentTask = data.task;
+        this.outputFiles = (data.output && data.output.files) || [];
+
+        if (this.outputFiles.length > 0) {
+          const fileRes = await this.apiFetch('/api/tasks/' + taskId + '/output/' + this.outputFiles[0]);
+          const fileData = await fileRes.json();
+          this.outputContent = fileData.content || '';
+        } else {
+          this.outputContent = '';
+        }
+
+        if (this.currentTask && (this.currentTask.status === 'analyzing' || this.currentTask.status === 'queued')) {
+          this.startPolling(taskId);
+        }
+      } catch (e) {
+        console.error('加载任务详情失败:', e);
+      }
+    },
+
+    // 获取会话内容
+    async fetchSession(taskId) {
+      this.sessionLoading = true;
+      this.sessionMessage = '';
+      try {
+        const res = await this.apiFetch('/api/tasks/' + taskId + '/session');
+        const data = await res.json();
+        if (data.events && data.events.length > 0) {
+          this.sessionEvents = data.events;
+        } else {
+          this.sessionMessage = data.message || '暂无会话记录（可能是旧任务）';
+        }
+      } catch (e) {
+        this.sessionMessage = '获取失败: ' + e.message;
+      } finally {
+        this.sessionLoading = false;
+      }
+    },
+
+    // 查看结果（兼容旧代码调用）
+    async viewResult(taskId) {
+      this.currentView = 'tasks';
+      await this.selectTask(taskId);
+    },
+
+    // 在线查看文档
+    async openDocViewer(taskId, filename) {
+      this.docViewerTitle = filename;
+      this.docViewerContent = '';
+      this.docViewerLoading = true;
+      this.docViewerOpen = true;
+      document.body.style.overflow = 'hidden';
+      try {
+        const res = await this.apiFetch(`/api/tasks/${taskId}/output/${filename}`);
+        const data = await res.json();
+        this.docViewerContent = data.content || '文档内容为空';
+      } catch (e) {
+        this.docViewerContent = '加载失败: ' + e.message;
+      } finally {
+        this.docViewerLoading = false;
+      }
+    },
+
+    closeDocViewer() {
+      this.docViewerOpen = false;
+      document.body.style.overflow = '';
+    },
+
+    // 下载输出文件
+    async downloadFile(taskId, filename) {
+      try {
+        const res = await fetch(`/api/tasks/${taskId}/output/${filename}?download=1`, {
+          headers: { 'X-API-Key': this.apiKey }
+        });
+        if (!res.ok) throw new Error('Download failed');
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+      } catch (e) {
+        alert('下载失败: ' + e.message);
+      }
+    },
+
+    // 文件选择处理
+    handleFileSelect(event, type) {
+      const files = event.target.files;
+      if (type === 'original' && files[0]) {
+        this.originalFile = files[0];
+        this.$nextTick(() => this.nextStep());
+      } else if (type === 'faq' && files[0]) {
+        this.faqFile = files[0];
+      }
+    },
+
+    // 文件拖拽处理
+    handleDrop(event, type) {
+      event.preventDefault();
+      this.dragover[type] = false;
+      const files = event.dataTransfer.files;
+      if (type === 'original' && files[0]) {
+        this.originalFile = files[0];
+        this.$nextTick(() => this.nextStep());
+      } else if (type === 'faq' && files[0]) {
+        this.faqFile = files[0];
+      }
+    },
+
+    handleDragOver(event, type) {
+      event.preventDefault();
+      this.dragover[type] = true;
+    },
+
+    handleDragLeave(type) {
+      this.dragover[type] = false;
+    },
+
+    // 处理目录选择
+    async handleDirectorySelect(event, type) {
+      const files = Array.from(event.target.files);
+      if (files.length === 0) return;
+
+      // 过滤图片文件
+      const IMAGE_EXTENSIONS = /\.(jpg|jpeg|png|gif|bmp|webp)$/i;
+      const imageFiles = files.filter(f => IMAGE_EXTENSIONS.test(f.name));
+
+      if (imageFiles.length === 0) {
+        alert('所选目录中没有找到图片文件');
+        return;
+      }
+
+      // 安全限制
+      const MAX_FILES = 500;
+      const MAX_TOTAL_SIZE = 200 * 1024 * 1024; // 200MB
+
+      if (imageFiles.length > MAX_FILES) {
+        alert(`目录中图片文件过多（${imageFiles.length}个），最多支持${MAX_FILES}个`);
+        return;
+      }
+
+      const totalSize = imageFiles.reduce((sum, f) => sum + f.size, 0);
+      if (totalSize > MAX_TOTAL_SIZE) {
+        alert(`目录总大小超过限制（${(totalSize / 1024 / 1024).toFixed(1)}MB），最多支持200MB`);
+        return;
+      }
+
+      // 设置对应类型的打包状态
+      const packingKey = type === 'original' ? 'originalDirPacking' : 'faqDirPacking';
+      const statusKey = type === 'original' ? 'originalDirPackingStatus' : 'faqDirPackingStatus';
+      const filesKey = type === 'original' ? 'originalImageFiles' : 'faqImageFiles';
+      const dirFilesKey = type === 'original' ? 'originalDirectoryFiles' : 'faqDirectoryFiles';
+
+      this[packingKey] = true;
+      this[statusKey] = `正在打包 ${imageFiles.length} 个图片文件...`;
+
+      try {
+        const zip = new JSZip();
+
+        for (const file of imageFiles) {
+          // webkitRelativePath: "images/subfolder/pic.jpg"
+          // 保留完整相对路径
+          const relativePath = file.webkitRelativePath;
+          this[statusKey] = `正在打包: ${relativePath}`;
+          const content = await file.arrayBuffer();
+          zip.file(relativePath, content);
+        }
+
+        this[statusKey] = '正在生成 ZIP 文件...';
+        const zipBlob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE', compressionOptions: { level: 3 } });
+
+        // 创建一个虚拟 File 对象
+        const zipFile = new File([zipBlob], '__directory_upload__.zip', { type: 'application/zip' });
+
+        // 存储到对应的状态变量
+        this[filesKey] = [zipFile];
+        this[dirFilesKey] = imageFiles.map(f => f.webkitRelativePath);
+
+        this[statusKey] = `打包完成！${imageFiles.length} 个文件 → ${(zipBlob.size / 1024 / 1024).toFixed(1)}MB`;
+      } catch (err) {
+        alert('目录打包失败: ' + err.message);
+        console.error('Directory packing error:', err);
+      } finally {
+        setTimeout(() => {
+          this[packingKey] = false;
+        }, 2000);
+      }
+
+      // 重置 input
+      event.target.value = '';
+    },
+
+    // 移除原始文档图片
+    removeOriginalImage(index) {
+      this.originalImageFiles.splice(index, 1);
+      this.originalDirectoryFiles = [];
+    },
+
+    // 移除FAQ文档图片
+    removeFaqImage(index) {
+      this.faqImageFiles.splice(index, 1);
+      this.faqDirectoryFiles = [];
+    },
+
+    // 格式化日期
+    formatDate(iso) {
+      if (!iso) return '-';
+      return new Date(iso).toLocaleString('zh-CN', {
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit'
+      });
+    },
+
+    // 状态标签样式
+    statusClass(status) {
+      const map = {
+        pending: 'badge-pending',
+        queued: 'badge-queued',
+        analyzing: 'badge-analyzing',
+        completed: 'badge-completed',
+        failed: 'badge-failed'
+      };
+      return map[status] || 'badge-pending';
+    },
+
+    // 状态文字
+    statusText(status, queuePosition) {
+      const map = {
+        pending: '待分析',
+        queued: '排队中',
+        analyzing: '分析中...',
+        completed: '已完成',
+        failed: '失败'
+      };
+      let text = map[status] || status;
+      if (status === 'queued' && typeof queuePosition === 'number') {
+        text += ` (第${queuePosition + 1}位)`;
+      }
+      return text;
+    },
+
+    // 渲染Markdown内容
+    renderMarkdown(content) {
+      if (typeof marked !== 'undefined' && marked.parse) {
+        return marked.parse(content);
+      }
+      // 降级：简单文本显示
+      return content;
+    },
+
+    // 切换视图
+    switchView(view) {
+      this.currentView = view;
+      if (view === 'tasks') {
+        this.loadTasks();
+        // 自动选中第一个任务
+        this.$nextTick(() => {
+          if (this.tasks.length > 0 && !this.selectedTaskId) {
+            this.selectTask(this.tasks[0].id);
+          }
+        });
+      }
+      if (view === 'settings') this.loadSettingsAgents();
+    },
+
+    // 加载 Agent 列表
+    async loadAgents() {
+      try {
+        const res = await this.apiFetch('/api/settings/agents');
+        const data = await res.json();
+        if (data.success) {
+          this.agents = data.agents || [];
+          const defaultAgent = this.agents.find(a => a.default) || this.agents[0];
+          if (defaultAgent) this.selectedAgent = defaultAgent.id;
+        }
+      } catch (e) {
+        console.error('加载Agent列表失败:', e);
+      }
+    },
+
+    // 加载设置页 Agent 列表（用于编辑）
+    async loadSettingsAgents() {
+      try {
+        const res = await this.apiFetch('/api/settings/agents');
+        const data = await res.json();
+        if (data.success) this.settingsAgents = JSON.parse(JSON.stringify(data.agents));
+      } catch (e) {
+        console.error('加载设置失败:', e);
+      }
+    },
+
+    // 保存 Agent 配置
+    async saveAgents() {
+      try {
+        const res = await this.apiFetch('/api/settings/agents', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ agents: this.settingsAgents })
+        });
+        const data = await res.json();
+        if (data.success) {
+          this.agents = data.agents;
+          const defaultAgent = this.agents.find(a => a.default) || this.agents[0];
+          if (defaultAgent) this.selectedAgent = defaultAgent.id;
+          alert('配置保存成功');
+        } else {
+          alert('保存失败: ' + data.error);
+        }
+      } catch (e) {
+        alert('保存失败: ' + e.message);
+      }
+    },
+
+    // 添加 Agent
+    addNewAgent() {
+      if (!this.newAgent.id || !this.newAgent.name || !this.newAgent.model) {
+        alert('请填写 ID、名称和模型');
+        return;
+      }
+      this.settingsAgents.push({ ...this.newAgent });
+      this.newAgent = { id: '', name: '', model: '', thinking: 'high', timeout: 600, default: false };
+      this.showAddForm = false;
+    },
+
+    // 删除 Agent
+    removeAgent(index) {
+      if (this.settingsAgents.length <= 1) {
+        alert('至少保留一个 Agent');
+        return;
+      }
+      this.settingsAgents.splice(index, 1);
+    },
+
+    // 设置默认 Agent
+    setDefaultAgent(index) {
+      this.settingsAgents.forEach((a, i) => a.default = (i === index));
+    },
+
+    // 向导导航方法
+    getStepStatus(stepNum) {
+      if (stepNum === 1) return this.originalFile ? 'completed' : (this.currentStep === 1 ? 'active' : 'pending');
+      if (stepNum === 2) return this.faqFile ? 'completed' : (this.currentStep === 2 ? 'active' : 'pending');
+      return 'pending';
+    },
+
+    canGoToStep(stepNum) {
+      if (stepNum === 1) return true;
+      if (stepNum === 2) return !!this.originalFile;
+      return false;
+    },
+
+    goToStep(stepNum) {
+      if (this.canGoToStep(stepNum)) this.currentStep = stepNum;
+    },
+
+    nextStep() {
+      if (this.currentStep < this.totalSteps && this.canGoToStep(this.currentStep + 1)) this.currentStep++;
+    },
+
+    prevStep() {
+      if (this.currentStep > 1) this.currentStep--;
+    }
+  }));
+});
