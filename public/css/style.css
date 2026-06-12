@@ -1474,6 +1474,54 @@ select.input-field {
   border-bottom-color: var(--apple-blue);
 }
 
+/* 实时会话 Tab 视觉标识：脉冲红点 + 内嵌图标 */
+.live-session-tab {
+  display: inline-flex !important;
+  align-items: center;
+  gap: 6px;
+}
+
+.live-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--apple-red);
+  position: relative;
+  flex-shrink: 0;
+  animation: live-dot-pulse 1.5s ease-in-out infinite;
+}
+
+@keyframes live-dot-pulse {
+  0%, 100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgba(255, 59, 48, 0.6);
+  }
+  50% {
+    transform: scale(1.15);
+    box-shadow: 0 0 0 5px rgba(255, 59, 48, 0);
+  }
+}
+
+.live-session-tab.active .live-dot {
+  background: var(--apple-blue);
+  animation: live-dot-pulse-blue 1.5s ease-in-out infinite;
+}
+
+@keyframes live-dot-pulse-blue {
+  0%, 100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgba(0, 122, 255, 0.6);
+  }
+  50% {
+    transform: scale(1.15);
+    box-shadow: 0 0 0 5px rgba(0, 122, 255, 0);
+  }
+}
+
+/* 弹窗 x-cloak 防止未渲染时闪烁 */
+[x-cloak] { display: none !important; }
+
 .detail-content {
   flex: 1;
   overflow-y: auto;

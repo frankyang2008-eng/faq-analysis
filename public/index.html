@@ -441,7 +441,13 @@
               <!-- Tab 栏 -->
               <div class="detail-tabs">
                 <button class="detail-tab" :class="{'active': detailTab === 'result'}" @click="detailTab = 'result'">分析结果</button>
-                <button class="detail-tab" :class="{'active': detailTab === 'session'}" @click="detailTab = 'session'; if(currentTask && !sessionEvents.length) fetchSession(currentTask.id)">会话内容</button>
+                <button class="detail-tab live-session-tab" :class="{'active': detailTab === 'session'}" @click="detailTab = 'session'; if(currentTask && !sessionEvents.length) fetchSession(currentTask.id)">
+                  <span class="live-dot"></span>
+                  <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z"/>
+                  </svg>
+                  实时会话
+                </button>
               </div>
 
               <!-- Tab 内容区 -->
@@ -516,8 +522,27 @@
                   </div>
                 </div>
 
-                <!-- ========= 会话内容 Tab ========= -->
+                <!-- ========= 实时会话 Tab ========= -->
                 <div x-show="detailTab === 'session'">
+                  <!-- 操作栏：手动控制 Agent 行为 -->
+                  <div class="flex items-center gap-2 mb-3 p-3 rounded-lg" style="background: var(--apple-bg-tertiary); border: 1px solid var(--apple-border);">
+                    <span class="text-xs font-medium mr-auto" style="color: var(--apple-text-secondary)">手动控制</span>
+                    <button @click="fetchAgentInfo()" :disabled="agentInfoLoading || !currentTask || currentTask.status !== 'analyzing'"
+                            class="btn-secondary text-xs flex items-center gap-1">
+                      <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/>
+                      </svg>
+                      <span x-text="agentInfoLoading ? '查询中...' : '获取 Agent 信息'"></span>
+                    </button>
+                    <button @click="openNudgeDialog()" :disabled="nudgeSending || !currentTask || currentTask.status !== 'analyzing'"
+                            class="btn-primary text-xs flex items-center gap-1">
+                      <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8"/>
+                      </svg>
+                      <span x-text="nudgeSending ? '发送中...' : '催促 Agent'"></span>
+                    </button>
+                  </div>
+
                   <!-- 加载中 -->
                   <div x-show="sessionLoading" class="flex items-center justify-center py-12">
                     <div class="animate-spin rounded-full h-6 w-6 border-2 border-t-transparent" style="border-color: var(--apple-blue); border-top-color: transparent;"></div>
@@ -527,7 +552,7 @@
                   <!-- 无内容提示 -->
                   <div x-show="!sessionLoading && sessionEvents.length === 0 && sessionMessage" class="p-6 text-center">
                     <p class="text-sm" style="color: var(--apple-text-tertiary)" x-text="sessionMessage"></p>
-                    <button x-show="currentTask && currentTask.status === 'analyzing'" @click="fetchSession(currentTask.id)" class="btn-secondary text-xs mt-3">获取会话内容</button>
+                    <button x-show="currentTask && currentTask.status === 'analyzing'" @click="fetchSession(currentTask.id)" class="btn-secondary text-xs mt-3">刷新会话内容</button>
                   </div>
 
                   <!-- 事件时间线 -->
@@ -708,6 +733,96 @@
             <span class="ml-3 text-sm" style="color: var(--apple-text-secondary)">加载中...</span>
           </div>
           <div x-show="!docViewerLoading" class="markdown-body" x-html="renderMarkdown(docViewerContent)"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== Agent 信息弹窗 ==================== -->
+    <div x-show="showAgentInfoModal" x-cloak class="fixed inset-0 z-50 flex items-center justify-center p-4"
+         style="background: rgba(0,0,0,0.5);" @click.self="showAgentInfoModal = false">
+      <div class="w-full max-w-md rounded-xl shadow-2xl overflow-hidden" style="background: var(--apple-bg);">
+        <div class="p-5" style="border-bottom: 1px solid var(--apple-border);">
+          <h3 class="text-base font-semibold" style="color: var(--apple-text-primary)">Agent 工作状态</h3>
+          <p class="text-xs mt-1" style="color: var(--apple-text-tertiary)">用户决策：放弃任务 或 继续运行</p>
+        </div>
+        <div class="p-5 space-y-3">
+          <template x-if="agentInfo">
+            <div class="space-y-2 text-sm">
+              <div class="flex justify-between">
+                <span style="color: var(--apple-text-tertiary)">Agent ID</span>
+                <span style="color: var(--apple-text-primary)" x-text="agentInfo.agentId"></span>
+              </div>
+              <div class="flex justify-between">
+                <span style="color: var(--apple-text-tertiary)">任务状态</span>
+                <span class="px-2 py-0.5 rounded text-xs" :style="agentInfo.status === 'analyzing' ? 'background: rgba(0,122,255,0.1); color: var(--apple-blue)' : 'background: var(--apple-bg-tertiary); color: var(--apple-text-secondary)'" x-text="agentInfo.status"></span>
+              </div>
+              <div class="flex justify-between">
+                <span style="color: var(--apple-text-tertiary)">会话状态</span>
+                <span x-text="agentInfo.sessionState || 'unknown'"></span>
+              </div>
+              <div class="flex justify-between">
+                <span style="color: var(--apple-text-tertiary)">已运行</span>
+                <span x-text="formatDuration(agentInfo.elapsedSec)"></span>
+              </div>
+              <div class="flex justify-between">
+                <span style="color: var(--apple-text-tertiary)">预计剩余</span>
+                <span x-text="agentInfo.estimatedRemainingSec ? formatDuration(agentInfo.estimatedRemainingSec) : '—'"></span>
+              </div>
+              <div class="flex justify-between" x-show="agentInfo.progressPercent != null">
+                <span style="color: var(--apple-text-tertiary)">进度</span>
+                <span x-text="(agentInfo.progressPercent || 0) + '%'"></span>
+              </div>
+              <div class="flex justify-between">
+                <span style="color: var(--apple-text-tertiary)">输出就绪</span>
+                <span x-text="agentInfo.outputReady ? '是' : '否'"></span>
+              </div>
+              <div class="text-xs mt-2 pt-2" style="color: var(--apple-text-tertiary); border-top: 1px solid var(--apple-border);">
+                数据源: <span x-text="agentInfo.source"></span>
+                <template x-if="agentInfo.cliError"><span x-text="'（' + agentInfo.cliError + '）'"></span></template>
+              </div>
+            </div>
+          </template>
+        </div>
+        <div class="p-4 flex gap-2 justify-end" style="background: var(--apple-bg-tertiary); border-top: 1px solid var(--apple-border);">
+          <button @click="continueTask()" class="btn-secondary text-sm">继续运行</button>
+          <button @click="abortTask()" :disabled="agentInfo && (agentInfo.status !== 'analyzing' && agentInfo.status !== 'queued')" class="btn-primary text-sm" style="background: var(--apple-red); border-color: var(--apple-red);">放弃任务</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== 催促信息选择弹窗 ==================== -->
+    <div x-show="showNudgeModal" x-cloak class="fixed inset-0 z-50 flex items-center justify-center p-4"
+         style="background: rgba(0,0,0,0.5);" @click.self="closeNudgeDialog()">
+      <div class="w-full max-w-lg rounded-xl shadow-2xl overflow-hidden" style="background: var(--apple-bg);">
+        <div class="p-5" style="border-bottom: 1px solid var(--apple-border);">
+          <h3 class="text-base font-semibold" style="color: var(--apple-text-primary)">选择催促信息</h3>
+          <p class="text-xs mt-1" style="color: var(--apple-text-tertiary)">系统已生成 3 条候选消息，点击选中后发送</p>
+        </div>
+        <div class="p-5 space-y-2">
+          <template x-for="(msg, idx) in nudgeCandidates" :key="idx">
+            <button @click="selectNudgeCandidate(idx)" class="w-full text-left p-3 rounded-lg transition"
+                    :style="selectedNudgeIdx === idx ? 'background: rgba(0,122,255,0.08); border: 1px solid var(--apple-blue);' : 'background: var(--apple-bg-tertiary); border: 1px solid var(--apple-border);'">
+              <div class="flex items-start gap-2">
+                <span class="text-xs font-medium mt-0.5" style="color: var(--apple-text-tertiary)" x-text="'#' + (idx + 1)"></span>
+                <span class="text-sm flex-1" style="color: var(--apple-text-primary)" x-text="msg"></span>
+                <span x-show="selectedNudgeIdx === idx" style="color: var(--apple-blue)">✓</span>
+              </div>
+            </button>
+          </template>
+          <div class="pt-2">
+            <label class="text-xs" style="color: var(--apple-text-tertiary)">或自定义：</label>
+            <textarea x-model="customNudgeMessage" rows="2" maxlength="50"
+                      class="w-full mt-1 px-3 py-2 text-sm rounded-lg resize-none"
+                      style="background: var(--apple-bg-tertiary); border: 1px solid var(--apple-border); color: var(--apple-text-primary);"
+                      placeholder="≤ 20 字"></textarea>
+            <div class="text-right text-xs mt-1" style="color: var(--apple-text-tertiary)">
+              <span x-text="customNudgeMessage.length"></span>/50
+            </div>
+          </div>
+        </div>
+        <div class="p-4 flex gap-2 justify-end" style="background: var(--apple-bg-tertiary); border-top: 1px solid var(--apple-border);">
+          <button @click="closeNudgeDialog()" class="btn-secondary text-sm">取消</button>
+          <button @click="sendNudge()" :disabled="nudgeSending || (!customNudgeMessage.trim() && selectedNudgeIdx === null)" class="btn-primary text-sm" x-text="nudgeSending ? '发送中...' : '发送催促'"></button>
         </div>
       </div>
     </div>

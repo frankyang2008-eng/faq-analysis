@@ -13,6 +13,18 @@ document.addEventListener('alpine:init', () => {
     currentTask: null,
     outputContent: '',
     outputFiles: [],
+
+    // Agent 信息弹窗状态
+    showAgentInfoModal: false,
+    agentInfo: null,
+    agentInfoLoading: false,
+
+    // 催促弹窗状态
+    showNudgeModal: false,
+    nudgeCandidates: [],
+    selectedNudgeIdx: null,
+    customNudgeMessage: '',
+    nudgeSending: false,
     docViewerOpen: false,
     docViewerTitle: '',
     docViewerContent: '',
@@ -405,35 +417,36 @@ document.addEventListener('alpine:init', () => {
       }
     },
 
-    // 轮询检查状态
+    // 轮询检查状态（仅用于 UI 实时刷新，不再基于后端状态自动停止）
+    // 注意：系统不再自动检测完成/失败，状态变更完全由用户决策，因此轮询需要手动管理
+    _pollHandles: {},
     startPolling(taskId) {
+      // 避免重复启动同一个 task 的轮询
+      if (this._pollHandles[taskId]) return;
       const poll = setInterval(async () => {
         try {
           const res = await this.apiFetch(`/api/tasks/${taskId}`);
           const data = await res.json();
-          if (data.task && data.task.status === 'completed') {
-            clearInterval(poll);
-            await this.loadTasks();
-            if (this.selectedTaskId === taskId) {
-              await this.selectTask(taskId);
-            }
-          } else if (data.task && data.task.status === 'failed') {
-            clearInterval(poll);
-            await this.loadTasks();
-            if (this.selectedTaskId === taskId) {
-              this.currentTask = data.task;
-            }
-          } else if (data.task && (data.task.status === 'queued' || data.task.status === 'analyzing')) {
-            // queued/analyzing 继续轮询，同步更新当前任务信息（队列位置等）
-            await this.loadTasks();
-            if (this.selectedTaskId === taskId) {
-              this.currentTask = data.task;
-            }
+          if (!data.task) return;
+          // 静默更新任务列表与当前任务（不弹 toast）
+          await this.loadTasks();
+          if (this.selectedTaskId === taskId) {
+            this.currentTask = data.task;
           }
         } catch (e) {
           console.error('轮询失败:', e);
         }
       }, 10000);
+      this._pollHandles[taskId] = poll;
+    },
+    stopPolling(taskId) {
+      if (this._pollHandles[taskId]) {
+        clearInterval(this._pollHandles[taskId]);
+        delete this._pollHandles[taskId];
+      }
+    },
+    stopAllPolling() {
+      Object.keys(this._pollHandles).forEach(id => this.stopPolling(id));
     },
 
     // 选中任务并加载详情
@@ -663,6 +676,128 @@ document.addEventListener('alpine:init', () => {
         hour: '2-digit',
         minute: '2-digit'
       });
+    },
+
+    // 格式化时长（秒 → "X分Y秒" / "X小时Y分"）
+    formatDuration(sec) {
+      if (sec == null || isNaN(sec)) return '-';
+      sec = Math.max(0, Math.floor(sec));
+      const h = Math.floor(sec / 3600);
+      const m = Math.floor((sec % 3600) / 60);
+      const s = sec % 60;
+      if (h > 0) return `${h}小时${m}分`;
+      if (m > 0) return `${m}分${s}秒`;
+      return `${s}秒`;
+    },
+
+    // ===== 实时会话：手动控制 Agent =====
+
+    // 获取 Agent 工作状态信息
+    async fetchAgentInfo() {
+      if (!this.currentTask) return;
+      this.agentInfoLoading = true;
+      try {
+        const res = await this.apiFetch(`/api/tasks/${this.currentTask.id}/agent-info`);
+        const data = await res.json();
+        if (data.success) {
+          this.agentInfo = data.agentInfo;
+          this.showAgentInfoModal = true;
+        } else {
+          this._showToast('获取 Agent 信息失败: ' + (data.error || '未知错误'), 'error');
+        }
+      } catch (e) {
+        this._showToast('获取失败: ' + e.message, 'error');
+      } finally {
+        this.agentInfoLoading = false;
+      }
+    },
+
+    // 继续运行：仅关闭弹窗，不做任何后端操作
+    continueTask() {
+      this.showAgentInfoModal = false;
+    },
+
+    // 放弃任务：标记为 aborted
+    async abortTask() {
+      if (!this.currentTask) return;
+      if (!confirm('确定要放弃此任务吗？放弃后无法恢复。')) return;
+      try {
+        const res = await this.apiFetch(`/api/tasks/${this.currentTask.id}/abort`, { method: 'POST' });
+        const data = await res.json();
+        if (data.success) {
+          this._showToast('任务已放弃', 'success');
+          this.showAgentInfoModal = false;
+          await this.loadTasks();
+          await this.selectTask(this.currentTask.id);
+        } else {
+          this._showToast('放弃失败: ' + (data.error || '未知错误'), 'error');
+        }
+      } catch (e) {
+        this._showToast('放弃失败: ' + e.message, 'error');
+      }
+    },
+
+    // 打开催促弹窗：生成 3 条候选催促信息
+    openNudgeDialog() {
+      if (!this.currentTask) return;
+      // 智能生成 3 条候选（符合严谨/简洁/目标感，≤ 20 字）
+      this.nudgeCandidates = [
+        '请尽快完成分析并写入文件。',
+        '请立即输出最终报告文件。',
+        '请基于已有结果完成写入。'
+      ];
+      this.selectedNudgeIdx = 0;
+      this.customNudgeMessage = '';
+      this.showNudgeModal = true;
+    },
+
+    closeNudgeDialog() {
+      this.showNudgeModal = false;
+      this.nudgeCandidates = [];
+      this.selectedNudgeIdx = null;
+      this.customNudgeMessage = '';
+    },
+
+    selectNudgeCandidate(idx) {
+      this.selectedNudgeIdx = idx;
+      // 选择候选时清空自定义（互斥）
+      this.customNudgeMessage = '';
+    },
+
+    async sendNudge() {
+      if (!this.currentTask) return;
+      // 优先级：自定义 > 选中候选
+      let message = this.customNudgeMessage.trim();
+      if (!message && this.selectedNudgeIdx != null) {
+        message = this.nudgeCandidates[this.selectedNudgeIdx];
+      }
+      if (!message) {
+        this._showToast('请选择或输入催促信息', 'error');
+        return;
+      }
+      // 长度保护：不超过 50 字
+      if (message.length > 50) {
+        message = message.slice(0, 50);
+      }
+      this.nudgeSending = true;
+      try {
+        const res = await this.apiFetch(`/api/tasks/${this.currentTask.id}/nudge`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ message })
+        });
+        const data = await res.json();
+        if (data.success) {
+          this._showToast('催促消息已发送', 'success');
+          this.closeNudgeDialog();
+        } else {
+          this._showToast('发送失败: ' + (data.error || '未知错误'), 'error');
+        }
+      } catch (e) {
+        this._showToast('发送失败: ' + e.message, 'error');
+      } finally {
+        this.nudgeSending = false;
+      }
     },
 
     // 状态标签样式

@@ -44,8 +44,20 @@ router.post('/:taskId', validateTaskId, async (req, res) => {
     }
 
     // 获取 Agent 配置（指定或默认）
-    const agent = agentId ? configManager.getAgent(agentId) : configManager.getDefaultAgent();
-    if (!agent) return res.status(400).json({ error: '指定的 Agent 不存在: ' + agentId });
+    // 鲁棒性处理：如果指定 agentId 不存在，自动降级到默认 agent（防止前端缓存了过时的 agentId）
+    let agent = null;
+    let usedFallback = false;
+    if (agentId) {
+      agent = configManager.getAgent(agentId);
+      if (!agent) {
+        console.warn(`[Trigger] 指定 agent "${agentId}" 不存在，自动降级到默认 agent`);
+        agent = configManager.getDefaultAgent();
+        usedFallback = true;
+      }
+    } else {
+      agent = configManager.getDefaultAgent();
+    }
+    if (!agent) return res.status(400).json({ error: '未配置任何 Agent，请先在系统设置中添加' });
 
     // 入队
     const enqueueResult = queueManager.enqueue(taskId, agent.id);
@@ -68,7 +80,11 @@ router.post('/:taskId', validateTaskId, async (req, res) => {
       message: '任务已加入队列',
       position: enqueueResult.position,
       status: 'queued',
-      agent: { id: agent.id, name: agent.name, model: agent.model }
+      agent: { id: agent.id, name: agent.name, model: agent.model },
+      // 鲁棒性提示：若前端传了不存在的 agentId，告知前端已降级
+      warning: usedFallback
+        ? `前端指定的 Agent "${agentId}" 不存在，已自动使用默认 Agent "${agent.id}"。请刷新页面以同步最新 Agent 配置。`
+        : null
     });
   } catch (err) {
     console.error('Trigger error:', err);

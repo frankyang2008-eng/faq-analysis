@@ -89,18 +89,15 @@ async function nudgeAgent(taskId, agentConfig, message, sessionKey) {
 }
 
 /**
- * 等待 output 目录生成文件（轮询 + 定期递达催促 agent）
+ * 等待 output 目录生成文件（纯轮询，不自动催促）
  * @param {string} taskId - 任务 ID
- * @param {object} agentConfig - Agent 配置（用于发送催促消息）
+ * @param {object} _agentConfig - 保留参数以兼容调用方，但不再使用
  * @param {number} maxWaitMs - 最大等待时间（毫秒）
  * @param {number} intervalMs - 轮询间隔（毫秒）
- * @param {number} nudgeIntervalMs - 催促间隔（毫秒），默认 2 分钟
  * @returns {Promise<{hasOutput: boolean, files: string[]}>}
  */
-async function waitForOutput(taskId, agentConfig, maxWaitMs = 1800000, intervalMs = 15000, nudgeIntervalMs = 120000, sessionKey = null) {
+async function waitForOutput(taskId, _agentConfig, maxWaitMs = 1800000, intervalMs = 15000) {
   const startWait = Date.now();
-  let lastNudgeTime = startWait;
-  let nudgeCount = 0;
 
   while (Date.now() - startWait < maxWaitMs) {
     await new Promise(r => setTimeout(r, intervalMs));
@@ -110,24 +107,8 @@ async function waitForOutput(taskId, agentConfig, maxWaitMs = 1800000, intervalM
       return check;
     }
 
-    const now = Date.now();
-    const elapsed = Math.round((now - startWait) / 1000);
-    console.log(`${LOG_PREFIX} 等待输出文件... (${elapsed}s/${Math.round(maxWaitMs/1000)}s, 已催促${nudgeCount}次)`);
-
-    // 定期发送递达催促消息唤醒可能卡住的 agent
-    if (agentConfig && (now - lastNudgeTime >= nudgeIntervalMs)) {
-      lastNudgeTime = now;
-      nudgeCount++;
-      const msg = buildNudgeMessage(nudgeCount);
-      console.log(`${LOG_PREFIX} 发送第 ${nudgeCount} 次催促（级别: ${nudgeCount <= 1 ? '普通' : nudgeCount <= 3 ? '强调' : '紧急'}）`);
-      await nudgeAgent(taskId, agentConfig, msg, sessionKey);
-      // 催促后再检查一次 output
-      const recheck = fileManager.checkOutput(taskId);
-      if (recheck.hasOutput) {
-        console.log(`${LOG_PREFIX} 催促后检测到输出文件: ${recheck.files.join(', ')}`);
-        return recheck;
-      }
-    }
+    const elapsed = Math.round((Date.now() - startWait) / 1000);
+    console.log(`${LOG_PREFIX} 等待输出文件... (${elapsed}s/${Math.round(maxWaitMs/1000)}s)`);
   }
   return { hasOutput: false, files: [] };
 }
@@ -368,36 +349,23 @@ async function runAnalysis(taskId, agentId) {
     }
 
     // 检查 output 目录是否有文件生成
+    // 注意：取消原"完成信号催逼"逻辑，不再自动发送任何催促
     let outputCheck = fileManager.checkOutput(taskId);
-    if (!outputCheck.hasOutput) {
-      // 如果 agent 返回文本中包含完成信号但没有文件，立即发送定向催促
-      if (detectCompletionSignal(resultText)) {
-        const immediateMsg = '你的回复表明任务已完成，但输出目录中没有找到任何 .md 文件。请立即将分析报告（analysis-report.md）和修订版 FAQ（revised-faq.md）写入输出目录。';
-        console.log(`${LOG_PREFIX} 任务 ${taskId}: 检测到完成信号但无输出文件，立即发送定向催促`);
-        await nudgeAgent(taskId, agentConfig, immediateMsg, sessionKey);
-        // 催促后检查
-        outputCheck = fileManager.checkOutput(taskId);
-      }
-    }
 
     if (!outputCheck.hasOutput) {
       // CLI 可能在 agent 完成文件写入前就返回了
-      // 轮询等待输出文件生成，同时定期催促 agent
+      // 仅做纯轮询等待，不催促（用户可手动点击"催促 Agent"按钮）
       const agentTimeout = (agentConfig.timeout || 600);
       const maxPollMs = Math.max(agentTimeout * 3, 1800) * 1000; // 至少等待 agent timeout 的 3 倍，最少 30 分钟
       console.log(`${LOG_PREFIX} 任务 ${taskId}: CLI 已返回但无输出文件，开始轮询等待 (最长 ${Math.round(maxPollMs/1000)}s)...`);
-      outputCheck = await waitForOutput(taskId, agentConfig, maxPollMs, 15000, 120000, sessionKey);
+      outputCheck = await waitForOutput(taskId, agentConfig, maxPollMs, 15000);
     }
 
     if (!outputCheck.hasOutput) {
-      const reason = 'Agent未生成分析结果文件（已轮询等待超时）';
-      console.error(`${LOG_PREFIX} ${reason}，任务 ${taskId}`);
-      fileManager.updateMeta(taskId, {
-        status: 'failed',
-        failReason: reason,
-        completedAt: new Date().toISOString(),
-        duration: Math.round((Date.now() - startTime) / 1000)
-      });
+      // 注意：取消原"超时自动标 failed"逻辑
+      // 任务最终状态完全由用户决策：系统不擅自终止或标记失败
+      // 释放并发槽位，但保持任务状态为 analyzing（前端可见），由用户决定放弃或继续
+      console.warn(`${LOG_PREFIX} 任务 ${taskId}：轮询等待超时（${Math.round(maxPollMs/1000)}s）仍未检测到输出文件，保持 analyzing 状态等待用户决策`);
       queueManager.fail(taskId);
       return;
     }
@@ -436,5 +404,6 @@ queueManager.on('dispatch', (tasks) => {
 
 module.exports = {
   runAnalysis,
-  buildCommand
+  buildCommand,
+  nudgeAgent
 };

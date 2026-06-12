@@ -4,30 +4,11 @@ const { validateTaskId } = require('../middleware/validate');
 
 const router = express.Router();
 
-// 超时时间可通过环境变量配置
-const TIMEOUT_MS = parseInt(process.env.TASK_TIMEOUT_MS) || 30 * 60 * 1000;
-
-// GET /api/tasks - 获取所有任务
+// GET /api/tasks - 获取所有任务（只读，不修改任何状态）
+// 任务状态的变更完全由用户决策（"放弃任务"按钮），系统不再自动检测完成或超时失败
 router.get('/', (req, res) => {
   try {
     const tasks = fileManager.listTasks();
-    const now = Date.now();
-
-    // 遍历检查超时（仅对 analyzing 状态）
-    for (const task of tasks) {
-      if (task.status === 'analyzing' && task.triggeredAt) {
-        const triggeredTime = new Date(task.triggeredAt).getTime();
-        if (now - triggeredTime > TIMEOUT_MS) {
-          fileManager.updateMeta(task.id, {
-            status: 'failed',
-            failReason: `分析超时（超过${Math.round(TIMEOUT_MS / 60000)}分钟无结果）`
-          });
-          task.status = 'failed';
-          task.failReason = `分析超时（超过${Math.round(TIMEOUT_MS / 60000)}分钟无结果）`;
-        }
-      }
-    }
-
     res.json({ success: true, tasks });
   } catch (err) {
     console.error('List tasks error:', err);
@@ -35,42 +16,17 @@ router.get('/', (req, res) => {
   }
 });
 
-// GET /api/tasks/:taskId - 获取单个任务详情
+// GET /api/tasks/:taskId - 获取单个任务详情（只读，不自动改写状态）
+// 取消原"超时自动标 failed"和"output 存在自动标 completed"逻辑
 router.get('/:taskId', validateTaskId, (req, res) => {
   try {
     const meta = fileManager.getMeta(req.params.taskId);
     if (!meta) return res.status(404).json({ error: '任务不存在' });
 
-    // queued 状态：附加队列位置，不做超时检查
+    // queued 状态：附加队列位置
     if (meta.status === 'queued') {
       const queueManager = require('../services/queueManager');
       meta.queuePosition = queueManager.getTaskPosition(req.params.taskId);
-    }
-
-    // 在检查 output 之前，先检查超时（仅对 analyzing 状态）
-    if (meta.status === 'analyzing') {
-      const triggeredTime = new Date(meta.triggeredAt).getTime();
-      const now = Date.now();
-
-      if (now - triggeredTime > TIMEOUT_MS) {
-        fileManager.updateMeta(req.params.taskId, {
-          status: 'failed',
-          failReason: `分析超时（超过${Math.round(TIMEOUT_MS / 60000)}分钟无结果）`
-        });
-        meta.status = 'failed';
-        meta.failReason = `分析超时（超过${Math.round(TIMEOUT_MS / 60000)}分钟无结果）`;
-      } else {
-        // 检查是否有输出（已有逻辑）
-        const output = fileManager.checkOutput(req.params.taskId);
-        if (output.hasOutput) {
-          fileManager.updateMeta(req.params.taskId, {
-            status: 'completed',
-            completedAt: new Date().toISOString()
-          });
-          meta.status = 'completed';
-          meta.completedAt = new Date().toISOString();
-        }
-      }
     }
 
     const output = fileManager.checkOutput(req.params.taskId);
@@ -115,8 +71,9 @@ router.get('/:taskId/session', validateTaskId, async (req, res) => {
       return res.json({ success: true, events: [], message: '暂无会话记录（可能是旧任务）' });
     }
 
+    // 修复：使用任务实际使用的 agentId，不再硬编码为 faq-analysis
     const agentId = meta.agentId || 'main';
-    const fullSessionKey = `agent:faq-analysis:${meta.sessionKey}`;
+    const fullSessionKey = `agent:${agentId}:${meta.sessionKey}`;
 
     const { execFile } = require('child_process');
     const { promisify } = require('util');
@@ -178,5 +135,256 @@ router.delete('/:taskId', validateTaskId, (req, res) => {
     res.status(500).json({ success: false, error: 'Failed to delete task' });
   }
 });
+
+// POST /api/tasks/:taskId/nudge - 手动发送催促消息到 Agent 会话
+// 替代原系统自动催促逻辑，仅在用户明确触发时执行
+router.post('/:taskId/nudge', validateTaskId, async (req, res) => {
+  try {
+    const { taskId } = req.params;
+    const { message } = req.body || {};
+    const meta = fileManager.getMeta(taskId);
+    if (!meta) return res.status(404).json({ error: '任务不存在' });
+    if (meta.status !== 'analyzing') {
+      return res.status(400).json({ error: `任务当前状态为 ${meta.status}，仅 analyzing 状态可催促` });
+    }
+    if (!message || typeof message !== 'string' || message.trim() === '') {
+      return res.status(400).json({ error: '催促消息不能为空' });
+    }
+
+    const { nudgeAgent } = require('../services/openclawRunner');
+    await nudgeAgent(taskId, { id: meta.agentId, model: meta.model, thinking: 'high' }, message.trim(), meta.sessionKey);
+    res.json({ success: true, message: '催促消息已发送' });
+  } catch (err) {
+    console.error('Nudge error:', err);
+    res.status(500).json({ success: false, error: 'Failed to send nudge' });
+  }
+});
+
+// GET /api/tasks/:taskId/agent-info - 获取 Agent 当前工作状态、进度与预计剩余时间
+router.get('/:taskId/agent-info', validateTaskId, async (req, res) => {
+  try {
+    const { taskId } = req.params;
+    const meta = fileManager.getMeta(taskId);
+    if (!meta) return res.status(404).json({ error: '任务不存在' });
+
+    const agentId = meta.agentId || 'main';
+    const triggeredAt = meta.triggeredAt ? new Date(meta.triggeredAt).getTime() : Date.now();
+    const elapsedSec = Math.max(0, Math.round((Date.now() - triggeredAt) / 1000));
+
+    // 基础信息：即使 CLI 调用失败也能返回
+    const baseInfo = {
+      taskId,
+      agentId,
+      status: meta.status,
+      sessionKey: meta.sessionKey,
+      triggeredAt: meta.triggeredAt,
+      elapsedSec,
+      outputReady: fileManager.checkOutput(taskId).hasOutput
+    };
+
+    // 调用 openclaw sessions list 获取本任务对应的 session 详情
+    // 注意：OpenClaw 仅注册了 'main' agent（其他 agent id 会被静默忽略），
+    // 所以用 --all-agents 列出所有 session，再用 meta.sessionKey 反查匹配
+    try {
+      const { execFile } = require('child_process');
+      const { promisify } = require('util');
+      const execFileAsync = promisify(execFile);
+
+      const { stdout } = await execFileAsync('openclaw', [
+        'sessions', 'list',
+        '--all-agents',
+        '--json'
+      ], { encoding: 'utf-8', timeout: 10000 });
+
+      // 解析 JSON 并按 sessionKey 反查匹配
+      let matchedSession = null;
+      let sessionsList = null;
+      try {
+        const j = JSON.parse(stdout);
+        sessionsList = j.sessions || [];
+        if (meta.sessionKey) {
+          // meta.sessionKey 形如 "faq:task-20260612-001:1781244551221"
+          // session.key 形如 "agent:main:faq:task-20260612-001:1781244551221"
+          // 用 endsWith 匹配
+          matchedSession = sessionsList.find(s => s.key && s.key.endsWith(meta.sessionKey)) || null;
+        }
+      } catch (_) {
+        // JSON 解析失败时回退到启发式
+      }
+
+      const sessionDetail = parseOpenclawSessionOutput(stdout, matchedSession, meta);
+      res.json({
+        success: true,
+        agentInfo: {
+          ...baseInfo,
+          ...sessionDetail,
+          source: 'openclaw-cli',
+          matchedSession: matchedSession ? {
+            key: matchedSession.key,
+            model: matchedSession.model,
+            modelProvider: matchedSession.modelProvider,
+            thinkingLevel: matchedSession.thinkingLevel,
+            abortedLastRun: matchedSession.abortedLastRun,
+            ageMs: matchedSession.ageMs,
+            sessionId: matchedSession.sessionId
+          } : null,
+          sessionsScanned: sessionsList ? sessionsList.length : null
+        }
+      });
+    } catch (cliErr) {
+      // CLI 调用失败时返回基础信息（不影响主流程）
+      res.json({
+        success: true,
+        agentInfo: {
+          ...baseInfo,
+          source: 'meta-only',
+          cliError: cliErr.message?.slice(0, 200) || 'openclaw CLI unavailable'
+        }
+      });
+    }
+  } catch (err) {
+    console.error('Get agent info error:', err);
+    res.status(500).json({ success: false, error: 'Failed to get agent info' });
+  }
+});
+
+// POST /api/tasks/:taskId/abort - 用户主动放弃任务
+// 语义：仅在 Web 平台标记状态为 aborted，不强制 kill OpenClaw 进程
+router.post('/:taskId/abort', validateTaskId, (req, res) => {
+  try {
+    const { taskId } = req.params;
+    const meta = fileManager.getMeta(taskId);
+    if (!meta) return res.status(404).json({ error: '任务不存在' });
+    if (!['pending', 'analyzing', 'queued'].includes(meta.status)) {
+      return res.status(400).json({ error: `任务状态为 ${meta.status}，无需放弃` });
+    }
+
+    fileManager.updateMeta(taskId, {
+      status: 'aborted',
+      failReason: '用户主动放弃任务',
+      completedAt: new Date().toISOString()
+    });
+
+    // 释放并发槽位
+    try {
+      const queueManager = require('../services/queueManager');
+      queueManager.fail(taskId);
+    } catch (_) { /* 队列可能无此任务，忽略 */ }
+
+    res.json({ success: true, message: '任务已放弃' });
+  } catch (err) {
+    console.error('Abort task error:', err);
+    res.status(500).json({ success: false, error: 'Failed to abort task' });
+  }
+});
+
+/**
+ * 从 OpenClaw session 推断任务状态
+ * 推断规则（基于 ageMs / abortedLastRun / session 是否存在）：
+ *   - 找到 session + abortedLastRun=false + ageMs<30s  → 'processing'
+ *   - 找到 session + abortedLastRun=false + ageMs>=30s → 'idle'（或 'completed' 如果有 output）
+ *   - 找到 session + abortedLastRun=true              → 'failed'
+ *   - 找不到 session                                  → 'unknown'
+ */
+function inferSessionState(matchedSession, meta) {
+  if (!matchedSession) {
+    return { sessionState: 'unknown', lastProgress: '未找到对应 session，可能尚未创建或已被清理' };
+  }
+  const ageMs = matchedSession.ageMs || 0;
+  const ageSec = Math.round(ageMs / 1000);
+
+  if (matchedSession.abortedLastRun) {
+    return {
+      sessionState: 'failed',
+      lastProgress: `上次运行被中止（${ageSec}秒前更新）`
+    };
+  }
+
+  // 如果任务状态是 analyzing 且 session 仍活跃（< 5 分钟更新）则视为 processing
+  if (meta && meta.status === 'analyzing' && ageMs < 5 * 60 * 1000) {
+    return {
+      sessionState: 'processing',
+      lastProgress: `最近 ${ageSec} 秒前更新（活跃中）`
+    };
+  }
+
+  // analyzing 状态但 session 长时间未更新（> 5 分钟）
+  if (meta && meta.status === 'analyzing' && ageMs >= 5 * 60 * 1000) {
+    return {
+      sessionState: 'stalled',
+      lastProgress: `已 ${Math.round(ageSec / 60)} 分钟未更新，可能卡住`
+    };
+  }
+
+  return { sessionState: 'idle', lastProgress: `${ageSec} 秒前更新` };
+}
+
+/**
+ * 解析 openclaw sessions list 的输出
+ * @param {string} stdout - 原始输出
+ * @param {object|null} matchedSession - 已匹配的本任务 session
+ * @param {object} meta - 任务 meta（含 sessionKey, status 等）
+ */
+function parseOpenclawSessionOutput(stdout, matchedSession, meta) {
+  const result = {
+    sessionState: null,
+    lastProgress: null,
+    lastProgressAt: null,
+    progressPercent: null,
+    estimatedRemainingSec: null,
+    model: matchedSession?.model || null,
+    modelProvider: matchedSession?.modelProvider || null,
+    thinkingLevel: matchedSession?.thinkingLevel || null
+  };
+
+  // 主路径：用匹配的 session 推断
+  if (matchedSession) {
+    const inferred = inferSessionState(matchedSession, meta);
+    Object.assign(result, inferred);
+  } else if (stdout) {
+    // 回退：解析整段或按行解析
+    try {
+      const j = JSON.parse(stdout);
+      Object.assign(result, extractSessionFields(j));
+    } catch (_) {
+      const lines = stdout.split('\n').filter(l => l.trim());
+      for (const line of lines) {
+        try {
+          const j = JSON.parse(line);
+          Object.assign(result, extractSessionFields(j));
+        } catch (_) { /* 跳过非 JSON 行 */ }
+      }
+      const lower = stdout.toLowerCase();
+      if (lower.includes('processing') || lower.includes('active')) result.sessionState = result.sessionState || 'processing';
+      else if (lower.includes('idle')) result.sessionState = result.sessionState || 'idle';
+      else if (lower.includes('aborted') || lower.includes('failed')) result.sessionState = result.sessionState || 'failed';
+      else if (result.sessionState === null) result.sessionState = 'unknown';
+    }
+  } else {
+    result.sessionState = 'unknown';
+  }
+
+  // 预计剩余：基于 task 配置的 agentTimeout 推断
+  if (meta && result.sessionState === 'processing') {
+    const triggeredAt = meta.triggeredAt ? new Date(meta.triggeredAt).getTime() : Date.now();
+    const elapsedSec = Math.max(0, Math.round((Date.now() - triggeredAt) / 1000));
+    // 默认 30 分钟预算
+    const budgetSec = 30 * 60;
+    result.estimatedRemainingSec = Math.max(0, budgetSec - elapsedSec);
+  }
+
+  return result;
+}
+
+function extractSessionFields(obj) {
+  const out = {};
+  if (obj.state) out.sessionState = String(obj.state).toLowerCase();
+  if (obj.status) out.sessionState = out.sessionState || String(obj.status).toLowerCase();
+  if (obj.lastProgress) out.lastProgress = obj.lastProgress;
+  if (obj.progressPercent != null) out.progressPercent = Number(obj.progressPercent);
+  if (obj.estimatedRemainingSec != null) out.estimatedRemainingSec = Number(obj.estimatedRemainingSec);
+  if (obj.estimatedRemaining != null) out.estimatedRemainingSec = Number(obj.estimatedRemaining);
+  return out;
+}
 
 module.exports = router;
