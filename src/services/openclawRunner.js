@@ -14,6 +14,29 @@ const execFileAsync = promisify(execFile);
 const LOG_PREFIX = '[OpenClawRunner]';
 
 /**
+ * 统一封装：所有 openclaw CLI 调用
+ * 设计目的：
+ *   1. 统一 HOME 环境变量与 buffer 配置，避免散落
+ *   2. 调用方无需关心超时与编码等细节
+ *   3. 未来切换到 SDK / HTTP 客户端时只需改本函数
+ *
+ * 注意：本函数不包裹系统级 timeout 命令（runAnalysis 中 buildCommand
+ *       可能会用 timeout 包裹，需要在调用方处理）
+ *
+ * @param {string[]} args - openclaw 子命令及参数
+ * @param {object} [options] - execFile 额外选项
+ * @returns {Promise<{stdout: string, stderr: string}>}
+ */
+function openclawExec(args, options = {}) {
+  return execFileAsync('openclaw', args, {
+    encoding: 'utf-8',
+    timeout: options.timeout || 60000,
+    maxBuffer: 50 * 1024 * 1024,  // 50MB（大 session 输出）
+    ...options
+  });
+}
+
+/**
  * 检测 agent 返回文本中是否包含完成信号
  * @param {string} text - Agent 返回的结果文本
  * @returns {boolean}
@@ -76,11 +99,7 @@ async function nudgeAgent(taskId, agentConfig, message, sessionKey) {
   ];
   try {
     console.log(`${LOG_PREFIX} 发送催促消息到 session faq:${taskId}`);
-    await execFileAsync('openclaw', args, {
-      encoding: 'utf-8',
-      maxBuffer: 50 * 1024 * 1024,
-      timeout: 180000 // 3 分钟硬超时
-    });
+    await openclawExec(args, { timeout: 180000 }); // 3 分钟硬超时
     console.log(`${LOG_PREFIX} 催促消息已发送并返回`);
   } catch (e) {
     // 催促失败不影响主流程，仅记录
@@ -247,11 +266,14 @@ async function runAnalysis(taskId, agentId) {
     // 执行 CLI
     let stdout, stderr;
     try {
-      const result = await execFileAsync(cmd, args, {
-        encoding: 'utf-8',
-        maxBuffer: 50 * 1024 * 1024, // 50MB buffer
-        timeout: 0 // 由外层 timeout 命令控制
-      });
+      // 直接调用 openclaw 时走 helper；timeout 包裹时保留 execFileAsync
+      const result = cmd === 'openclaw'
+        ? await openclawExec(args, { timeout: 0 }) // 由外层 timeout 命令控制
+        : await execFileAsync(cmd, args, {
+            encoding: 'utf-8',
+            maxBuffer: 50 * 1024 * 1024, // 50MB buffer
+            timeout: 0 // 由外层 timeout 命令控制
+          });
       stdout = result.stdout;
       stderr = result.stderr;
     } catch (execErr) {
@@ -405,5 +427,6 @@ queueManager.on('dispatch', (tasks) => {
 module.exports = {
   runAnalysis,
   buildCommand,
-  nudgeAgent
+  nudgeAgent,
+  openclawExec
 };
