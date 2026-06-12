@@ -75,16 +75,14 @@ router.get('/:taskId/session', validateTaskId, async (req, res) => {
     const agentId = meta.agentId || 'main';
     const fullSessionKey = `agent:${agentId}:${meta.sessionKey}`;
 
-    const { execFile } = require('child_process');
-    const { promisify } = require('util');
-    const execFileAsync = promisify(execFile);
+    const { openclawExec } = require('../services/openclawRunner');
 
-    const { stdout } = await execFileAsync('openclaw', [
+    const { stdout } = await openclawExec([
       'sessions', 'tail',
       '--agent', agentId,
       '--session-key', fullSessionKey,
       '--tail', '100'
-    ], { encoding: 'utf-8', timeout: 15000 });
+    ], { timeout: 15000 });
 
     // 解析输出为事件数组
     const events = [];
@@ -186,15 +184,13 @@ router.get('/:taskId/agent-info', validateTaskId, async (req, res) => {
     // 注意：OpenClaw 仅注册了 'main' agent（其他 agent id 会被静默忽略），
     // 所以用 --all-agents 列出所有 session，再用 meta.sessionKey 反查匹配
     try {
-      const { execFile } = require('child_process');
-      const { promisify } = require('util');
-      const execFileAsync = promisify(execFile);
+      const { openclawExec } = require('../services/openclawRunner');
 
-      const { stdout } = await execFileAsync('openclaw', [
+      const { stdout } = await openclawExec([
         'sessions', 'list',
         '--all-agents',
         '--json'
-      ], { encoding: 'utf-8', timeout: 10000 });
+      ], { timeout: 10000 });
 
       // 解析 JSON 并按 sessionKey 反查匹配
       let matchedSession = null;
