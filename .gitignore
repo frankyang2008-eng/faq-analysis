@@ -24,6 +24,9 @@ Thumbs.db
 # Backup files
 *.bak
 
+# Agent runtime config (use agents.json.example as template)
+config/agents.json
+
 # Logs
 *.log
 npm-debug.log*

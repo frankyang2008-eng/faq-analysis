@@ -1,0 +1,6 @@
+node_modules
+data/tasks/*
+!data/tasks/.gitkeep
+.env
+.git
+*.md
