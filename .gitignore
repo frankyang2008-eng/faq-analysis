@@ -32,3 +32,4 @@ config/agents.json
 *.log
 npm-debug.log*
 *.env.v2
+.gitignore.local
