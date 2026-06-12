@@ -40,6 +40,8 @@ RUN corepack enable && \
 COPY build/openclaw-tgz/openclaw-2026.6.5.tgz /tmp/openclaw.tgz
 RUN mkdir -p /openclaw-build && \
     tar -xzf /tmp/openclaw.tgz -C /openclaw-build --strip-components=1 && \
+    sed -i '/^patchedDependencies:/,$d' /openclaw-build/pnpm-workspace.yaml && \
+    sed -i 's/^minimumReleaseAge:.*/minimumReleaseAge: 0/' /openclaw-build/pnpm-workspace.yaml && \
     pnpm install --prod --ignore-scripts \
       --config.supportedArchitectures.os=linux \
       --config.supportedArchitectures.cpu="$(node -p 'process.arch')" \
@@ -67,10 +69,17 @@ RUN npm config set registry "${NPM_REGISTRY}" && \
 FROM ${NODE_IMAGE_REGISTRY}node:24-bookworm-slim AS runtime
 
 ARG DEBIAN_MIRROR
+ARG DEBIAN_MIRROR_HTTP=http://mirrors.tuna.tsinghua.edu.cn
 
-# 阶段 3 基础镜像（node:24-bookworm-slim）已预装 ca-certificates，
-# 这里只追加运行时必需组件
+# 两步走：先用 HTTP 源装 ca-certificates（slim 镜像没有可信证书），
+# 再切到 HTTPS 源安装其余运行时依赖
 RUN rm -f /etc/apt/sources.list.d/debian.sources && \
+    printf 'deb %s/debian/ bookworm main contrib non-free non-free-firmware\n' "${DEBIAN_MIRROR_HTTP}" > /etc/apt/sources.list && \
+    printf 'deb %s/debian/ bookworm-updates main contrib non-free non-free-firmware\n' "${DEBIAN_MIRROR_HTTP}" >> /etc/apt/sources.list && \
+    printf 'deb %s/debian-security/ bookworm-security main contrib non-free non-free-firmware\n' "${DEBIAN_MIRROR_HTTP}" >> /etc/apt/sources.list && \
+    apt-get update && \
+    apt-get install -y --no-install-recommends ca-certificates && \
+    rm -rf /var/lib/apt/lists/* && \
     printf 'deb %s/debian/ bookworm main contrib non-free non-free-firmware\n' "${DEBIAN_MIRROR}" > /etc/apt/sources.list && \
     printf 'deb %s/debian/ bookworm-updates main contrib non-free non-free-firmware\n' "${DEBIAN_MIRROR}" >> /etc/apt/sources.list && \
     printf 'deb %s/debian-security/ bookworm-security main contrib non-free non-free-firmware\n' "${DEBIAN_MIRROR}" >> /etc/apt/sources.list && \
@@ -81,7 +90,10 @@ RUN rm -f /etc/apt/sources.list.d/debian.sources && \
     update-ca-certificates
 
 # 创建非 root 用户 node (uid 1000)，与宿主机数据卷属主对齐
-RUN groupadd -g 1000 node && useradd -u 1000 -g node -m -s /bin/bash node
+# node:24-bookworm-slim 镜像已预置 node 用户（uid:gid 1000:1000），此处幂等：
+# 仅在缺失时新建；已存在则确保 uid/gid 与期望一致
+RUN if ! getent group node >/dev/null; then groupadd -g 1000 node; fi && \
+    if ! id -u node >/dev/null 2>&1; then useradd -u 1000 -g node -m -s /bin/bash node; fi
 
 # 复制 OpenClaw 产物（从阶段 1）
 WORKDIR /opt/openclaw
@@ -98,7 +110,6 @@ COPY --from=faq-deps --chown=node:node /faq-build/node_modules ./node_modules
 COPY --chown=node:node package.json ./
 COPY --chown=node:node src ./src
 COPY --chown=node:node public ./public
-COPY --chown=node:node scripts ./scripts
 COPY --chown=node:node config ./config
 
 # 复制启动与健康检查脚本

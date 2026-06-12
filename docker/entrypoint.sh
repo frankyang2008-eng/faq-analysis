@@ -2,7 +2,10 @@
 # ============================================
 # FAQ-V2 容器启动入口
 # 启动顺序：OpenClaw Gateway → FAQ-V2 Web
-# 设计原则：fail-fast，关键节点任一失败立即退出
+# 设计原则：
+#   - fail-fast：关键节点任一失败立即退出
+#   - 配置优先：宿主机挂载的 openclaw.json 优先于内嵌模板
+#   - 幂等：每次启动结果一致，不污染挂载配置
 # ============================================
 
 set -e
@@ -10,95 +13,98 @@ set -o pipefail
 set -u
 
 LOG_DIR="/home/node/.openclaw/logs"
-mkdir -p "$LOG_DIR"
+GATEWAY_LOG="$LOG_DIR/gateway.log"
+INIT_LOG="$LOG_DIR/init.log"
 
-echo "[entrypoint] $(date -Iseconds) 启动 FAQ-V2 + OpenClaw 容器"
+# 启动时清理 LOG_DIR：避免容器重启时 chown 在 USER node 模式下失败
+mkdir -p "$LOG_DIR" 2>/dev/null || true
+
+log() { echo "[entrypoint] $(date -Iseconds) $*" | tee -a "$INIT_LOG"; }
+fatal() { echo "[entrypoint] FATAL: $*" | tee -a "$INIT_LOG" >&2; }
+
+log "启动 FAQ-V2 + OpenClaw 容器"
 
 # ============================================
-# 1. 修正挂载目录属主（数据卷从宿主机挂载时属主可能不对）
-# 容器内 chown 在 USER node 之后也能跑（因为是 user 级）
+# 1. 配置健康检查（不修改挂载内容）
+# 期望宿主机已挂载 /usrdata/faq-v2/openclaw-data → /home/node/.openclaw
+# 内含合法的 openclaw.json + agents/ + skills/
 # ============================================
-chown -R node:node /home/node/.openclaw /app/data /app/config 2>/dev/null || true
-echo "[entrypoint] 已修正挂载目录属主"
+CONFIG_FILE="/home/node/.openclaw/openclaw.json"
 
-# ============================================
-# 2. 初始化 openclaw.json（首次启动时）
-# ============================================
-if [ ! -f /home/node/.openclaw/openclaw.json ]; then
-    echo "[entrypoint] 首次启动，生成 openclaw.json"
-    if [ -f /opt/openclaw/docs/openclaw.json.template ]; then
-        cp /opt/openclaw/docs/openclaw.json.template /home/node/.openclaw/openclaw.json
-    else
-        # 最小可用配置：注册 main agent
-        cat > /home/node/.openclaw/openclaw.json <<'EOF'
-{
-  "agents": {
-    "defaults": {
-      "model": "volcengine-agent-plan/minimax-m3",
-      "thinking": "medium"
-    },
-    "list": []
-  }
-}
-EOF
-    fi
-    chown node:node /home/node/.openclaw/openclaw.json
-    echo "[entrypoint] openclaw.json 已生成"
+if [ ! -f "$CONFIG_FILE" ]; then
+    fatal "openclaw.json 不存在：$CONFIG_FILE"
+    fatal "请确认宿主机已正确挂载 /usrdata/faq-v2/openclaw-data → /home/node/.openclaw"
+    sleep 30
+    exit 1
 fi
 
+# 仅校验配置（只读操作，不修改文件）
+if ! openclaw config validate >/dev/null 2>&1; then
+    log "WARN: openclaw config validate 未通过，输出详细信息："
+    openclaw config validate 2>&1 | tee -a "$INIT_LOG" | head -20 || true
+    log "继续启动（依赖 Gateway 自身的容错）"
+fi
+
+log "配置文件就位：$CONFIG_FILE"
+
 # ============================================
-# 3. 验证 faq-analysis-v2 agent 是否已注册（幂等）
-# 注意：openclaw.json 由迁移脚本预置于宿主机挂载点（/usrdata/faq-v2/openclaw-data/），
-# 容器内 entrypoint 不做迁移工作，仅在缺失时尝试 add（容器自建场景）。
+# 2. 检查 faq-analysis-v2 agent（只读检查，不自动注册）
+# 配置变更应通过 /usrdata/faq-v2/openclaw-data/openclaw.json 管理
 # ============================================
-if HOME=/home/node openclaw agents list 2>/dev/null | grep -q faq-analysis-v2; then
-    echo "[entrypoint] faq-analysis-v2 agent 已存在"
+if openclaw agents list 2>/dev/null | grep -q "faq-analysis-v2"; then
+    log "faq-analysis-v2 agent 已存在"
 else
-    echo "[entrypoint] 尝试注册 faq-analysis-v2 agent" | tee -a "$LOG_DIR/init.log"
-    HOME=/home/node openclaw agents add faq-analysis-v2 \
-        --workspace /home/node/.openclaw/workspace \
-        --model volcengine-agent-plan/minimax-m3 2>&1 | tee -a "$LOG_DIR/init.log" || \
-        echo "[entrypoint] WARN: agents add 失败（可能已通过 openclaw.json 注册）"
+    log "WARN: faq-analysis-v2 agent 未注册，请检查挂载的 openclaw.json"
 fi
 
 # ============================================
-# 4. 启动 OpenClaw Gateway（后台）
+# 3. 启动 OpenClaw Gateway（后台）
+# --bind 合法值：loopback / lan / tailnet / auto / custom
+# 容器内使用 lan 暴露给同 docker 网络的服务（通过宿主机 38789 SSH 隧道访问）
 # ============================================
-echo "[entrypoint] 启动 OpenClaw Gateway (port 18789)" | tee -a "$LOG_DIR/init.log"
-HOME=/home/node nohup node /opt/openclaw/openclaw.mjs gateway \
-    --bind 127.0.0.1 \
+log "启动 OpenClaw Gateway (port 18789, bind=lan)"
+nohup node /opt/openclaw/openclaw.mjs gateway \
+    --bind lan \
     --port 18789 \
-    >> "$LOG_DIR/gateway.log" 2>&1 &
+    >> "$GATEWAY_LOG" 2>&1 &
 GATEWAY_PID=$!
-echo "[entrypoint] OpenClaw Gateway PID: $GATEWAY_PID" | tee -a "$LOG_DIR/init.log"
+log "OpenClaw Gateway PID: $GATEWAY_PID"
 
 # ============================================
-# 5. 等待 Gateway 就绪（最多 90s，避免与 docker-compose start_period=60s 重启循环）
+# 4. 等待 Gateway 就绪（最多 90s）
 # ============================================
 GATEWAY_READY=false
 GATEWAY_WAIT_SECS=90
+
 for i in $(seq 1 $GATEWAY_WAIT_SECS); do
-    if curl -sf http://127.0.0.1:18789/healthz > /dev/null 2>&1; then
+    # 进程级早退检测：Gateway 已死则立即报错
+    if ! kill -0 "$GATEWAY_PID" 2>/dev/null; then
+        fatal "Gateway 进程意外退出 (PID=$GATEWAY_PID, 等待第 ${i}s)"
+        echo "[entrypoint] Gateway 日志最后 30 行：" >&2
+        tail -30 "$GATEWAY_LOG" >&2 || true
+        sleep 30  # backoff，避免 restart 风暴
+        exit 1
+    fi
+
+    if curl -sf --max-time 5 http://127.0.0.1:18789/healthz > /dev/null 2>&1; then
         GATEWAY_READY=true
-        echo "[entrypoint] OpenClaw Gateway 健康 (耗时 ${i}s)" | tee -a "$LOG_DIR/init.log"
+        log "OpenClaw Gateway 健康 (耗时 ${i}s)"
         break
     fi
     sleep 1
 done
 
 if [ "$GATEWAY_READY" != "true" ]; then
-    echo "[entrypoint] FATAL: OpenClaw Gateway ${GATEWAY_WAIT_SECS}s 内未就绪" | tee -a "$LOG_DIR/init.log"
+    fatal "OpenClaw Gateway ${GATEWAY_WAIT_SECS}s 内未就绪"
     echo "[entrypoint] Gateway 日志最后 30 行：" >&2
-    tail -30 "$LOG_DIR/gateway.log" >&2 || true
-    # 失败时 sleep 30 引入 backoff，避免 restart: unless-stopped 立即重启造成的紧致循环
-    echo "[entrypoint] 失败后退避 30s 以避免重启循环" >&2
+    tail -30 "$GATEWAY_LOG" >&2 || true
     sleep 30
     exit 1
 fi
 
 # ============================================
-# 6. 启动 FAQ-V2 Web 服务（前台，exec 让 tini 接收信号）
+# 5. 启动 FAQ-V2 Web 服务（前台，exec 让 tini 接收信号）
 # ============================================
-echo "[entrypoint] 启动 FAQ-V2 Web 服务 (port 33991)" | tee -a "$LOG_DIR/init.log"
+log "启动 FAQ-V2 Web 服务 (port 33991)"
 cd /app
 exec node src/server.js

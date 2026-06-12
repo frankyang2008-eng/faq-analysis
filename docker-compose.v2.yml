@@ -31,14 +31,24 @@ services:
       HOME: /home/node
       NODE_ENV: production
       OPENCLAW_CONFIG_DIR: /home/node/.openclaw
+      OPENCLAW_DATA_DIR: /home/node/.openclaw
       OPENCLAW_WORKSPACE_DIR: /home/node/.openclaw/workspace
       OPENCLAW_LOG_DIR: /home/node/.openclaw/logs
-      OPENCLAW_GATEWAY_BIND: 127.0.0.1
+      # OpenClaw gateway --bind 合法值：loopback / lan / tailnet / auto / custom
+      # 选 lan 让 Gateway 在容器网络命名空间内监听所有接口（含 docker0 → 宿主机端口转发）
+      OPENCLAW_GATEWAY_BIND: lan
       OPENCLAW_GATEWAY_PORT: "18789"
       OPENCLAW_GATEWAY_TOKEN: ${OPENCLAW_GATEWAY_TOKEN}
-      OPENCLAW_GATEWAY_CONTROL_UI_ALLOWED_ORIGINS: '["http://127.0.0.1:18789"]'
+      # 允许从宿主机 SSH 隧道（127.0.0.1:38789）和容器内访问
+      OPENCLAW_GATEWAY_CONTROL_UI_ALLOWED_ORIGINS: '["http://127.0.0.1:18789","http://127.0.0.1:38789","http://localhost:38789"]'
       FAQ_V2_PORT: "33991"
       FAQ_V2_API_KEY: ${FAQ_V2_API_KEY}
+      # API_KEY 同名兼容（src/server.js 的 apiKeyAuth 中间件读取此变量）
+      API_KEY: ${FAQ_V2_API_KEY}
+      # FAQ-V2 任务目录（容器内绝对路径，OpenClaw agent 与 FAQ-V2 共享同一挂载源）
+      DATA_DIR: /app/data/tasks
+      # OpenClaw agent 在容器内执行，传给 agent 的 --task-dir 必须是容器内路径
+      HOST_DATA_DIR: /app/data/tasks
       TZ: Asia/Shanghai
 
     # ============================================
@@ -66,15 +76,18 @@ services:
     # ============================================
     # 数据卷：所有路径均在 /usrdata/faq-v2/ 下独立管理
     # 不挂载宿主机 /root/.openclaw/，彻底隔离
+    # 设计原则：
+    #   1. openclaw-data 整目录挂载，保留 workspace/agents/skills 子目录结构
+    #   2. tasks 双挂载（同源）：FAQ-V2 写、OpenClaw agent 读
+    #   3. 避免嵌套挂载（嵌套挂载顺序敏感且容易遮蔽）
     # ============================================
     volumes:
-      # OpenClaw 数据（独立管理，不与宿主机 openclaw 共享）
+      # OpenClaw 配置 + 工作区 + agents（一体化挂载，路径都是容器内 /home/node/.openclaw/...）
       - /usrdata/faq-v2/openclaw-data:/home/node/.openclaw:rw
-      # FAQ-V2 应用数据
-      - /usrdata/faq-v2/data/tasks:/app/data/tasks:rw
+      # FAQ-V2 业务数据（任务 markdown 输入/输出）
+      - /usrdata/faq-v2/tasks:/app/data/tasks:rw
+      # FAQ-V2 配置（agents.json 等）
       - /usrdata/faq-v2/data/config:/app/config:rw
-      # 共享 workspace（agent 写入 + FAQ-V2 读取）
-      - /usrdata/faq-v2/workspace:/home/node/.openclaw/workspace:rw
 
     # ============================================
     # 安全配置
