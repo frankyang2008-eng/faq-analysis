@@ -8,6 +8,8 @@
 # ============================================
 
 set -e
+set -o pipefail
+set -u
 
 # 检查 1：OpenClaw Gateway 健康
 if ! curl -sf --max-time 3 http://127.0.0.1:18789/healthz > /dev/null 2>&1; then
