@@ -1,6 +1,7 @@
 const express = require('express');
 const fileManager = require('../services/fileManager');
 const { validateTaskId } = require('../middleware/validate');
+const { openclawExec, nudgeAgent } = require('../services/openclawRunner');
 
 const router = express.Router();
 
@@ -75,8 +76,6 @@ router.get('/:taskId/session', validateTaskId, async (req, res) => {
     const agentId = meta.agentId || 'main';
     const fullSessionKey = `agent:${agentId}:${meta.sessionKey}`;
 
-    const { openclawExec } = require('../services/openclawRunner');
-
     const { stdout } = await openclawExec([
       'sessions', 'tail',
       '--agent', agentId,
@@ -149,7 +148,6 @@ router.post('/:taskId/nudge', validateTaskId, async (req, res) => {
       return res.status(400).json({ error: '催促消息不能为空' });
     }
 
-    const { nudgeAgent } = require('../services/openclawRunner');
     await nudgeAgent(taskId, { id: meta.agentId, model: meta.model, thinking: 'high' }, message.trim(), meta.sessionKey);
     res.json({ success: true, message: '催促消息已发送' });
   } catch (err) {
@@ -184,8 +182,6 @@ router.get('/:taskId/agent-info', validateTaskId, async (req, res) => {
     // 注意：OpenClaw 仅注册了 'main' agent（其他 agent id 会被静默忽略），
     // 所以用 --all-agents 列出所有 session，再用 meta.sessionKey 反查匹配
     try {
-      const { openclawExec } = require('../services/openclawRunner');
-
       const { stdout } = await openclawExec([
         'sessions', 'list',
         '--all-agents',
