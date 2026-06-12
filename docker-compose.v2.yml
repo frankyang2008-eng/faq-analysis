@@ -1,50 +1,107 @@
-# FAQ-V2 独立部署配置
-# 与 app-faq-platform 完全隔离：
-# - 独立数据卷（/usrdata/faq-v2/* vs /usrdata/faq-analysis-platform/*）
-# - 独立用户标识（UID 2001）
-# - 独立 API Key
-# - 不同端口（33991 vs 3001，host 网络下端口直接绑定无冲突）
-# 使用 host 网络以访问宿主机 openclaw gateway（绑定在 127.0.0.1:18789）
+# ============================================
+# FAQ-V2 + OpenClaw 统一容器化部署编排
+# 设计：单一容器集成两个进程
+# 端口策略：分阶段（详见 docs/plans/2026-06-12-faq-v2-unified-container-design.md §4.4）
+# ============================================
 
 services:
   faq-v2:
+    # ============================================
+    # 构建配置
+    # ============================================
     build:
-      context: .
+      context: /usrdata/faq-v2
       dockerfile: Dockerfile.v2
+      args:
+        NODE_IMAGE_REGISTRY: docker.m.daocloud.io/library/
+        NPM_REGISTRY: https://registry.npmmirror.com
+        DEBIAN_MIRROR: https://mirrors.tuna.tsinghua.edu.cn
+    image: faq-v2-openclaw:2026.06.12
     container_name: FAQ-V2
-    image: faq-v2:latest
+    hostname: faq-v2
     restart: unless-stopped
 
-    # 使用 host 网络以便访问宿主机的 openclaw gateway
-    network_mode: host
-
-    # 数据卷：与 app-faq-platform 物理隔离
-    volumes:
-      # 任务数据（独立目录）
-      - /usrdata/faq-v2/tasks:/data/tasks
-      # Agent 配置（独立目录）
-      - /usrdata/faq-v2/config:/app/config
-      # OpenClaw 全局包（只读共享，避免重复占用磁盘）
-      - /usr/lib/node_modules/openclaw:/usr/lib/node_modules/openclaw:ro
-      # OpenClaw 凭证/状态（FAQ-V2 独立副本）
-      - /usrdata/faq-v2/openclaw-config:/home/appuser/.openclaw
-      # ✅ 关键：宿主机 /root/.openclaw/skills 挂载到容器相同路径
-      # 这样 openclaw agent 可以直接读取 /root/.openclaw/skills/faq-analysis/SKILL.md
-      # 任何对此文件的修改会立即同步到容器
-      - /root/.openclaw/skills:/root/.openclaw/skills:ro
-      # 同时挂载 agent 目录，确保 agentDir 配置路径可访问
-      - /root/.openclaw/agents:/root/.openclaw/agents
-
-    # 环境变量：使用 33991 端口（与 app-faq-platform 的 3001 端口无冲突）
+    # ============================================
+    # 环境变量
+    # ============================================
+    env_file:
+      - path: /usrdata/faq-v2/.env.v2
+        required: true
     environment:
-      - PORT=33991
-      - DATA_DIR=/data/tasks
-      - NODE_ENV=production
-      - HOST_DATA_DIR=/usrdata/faq-v2/tasks
-      - API_KEY=${FAQ_V2_API_KEY:-faq-v2-2026-secure-key}
-      - TASK_TIMEOUT_MS=1800000
+      HOME: /home/node
+      NODE_ENV: production
+      OPENCLAW_CONFIG_DIR: /home/node/.openclaw
+      OPENCLAW_WORKSPACE_DIR: /home/node/.openclaw/workspace
+      OPENCLAW_LOG_DIR: /home/node/.openclaw/logs
+      OPENCLAW_GATEWAY_BIND: 127.0.0.1
+      OPENCLAW_GATEWAY_PORT: "18789"
+      OPENCLAW_GATEWAY_TOKEN: ${OPENCLAW_GATEWAY_TOKEN}
+      OPENCLAW_GATEWAY_CONTROL_UI_ALLOWED_ORIGINS: '["http://127.0.0.1:18789"]'
+      FAQ_V2_PORT: "33991"
+      FAQ_V2_API_KEY: ${FAQ_V2_API_KEY}
+      TZ: Asia/Shanghai
 
-    # 资源限制（避免与 app-faq-platform 争抢资源）
+    # ============================================
+    # 端口策略（分阶段）
+    # 阶段 1：仅本机 + SSH 隧道（默认）
+    # 阶段 2：公网可达（验证完成后手动切换）
+    # ============================================
+    ports:
+      # ====== 33991 端口（FAQ-V2 Web）分阶段配置 ======
+      # 阶段 1：开发/调试期（仅本机 + SSH 隧道访问）
+      - "127.0.0.1:33991:33991"
+      # 阶段 2：生产开放期（公网可达，验证完成后取消下方注释并注释上方）
+      # - "33991:33991"
+      #
+      # 切换方法：
+      #   1. 编辑本文件，注释/取消注释对应行
+      #   2. 执行：docker compose -f docker-compose.v2.yml up -d
+      #   3. 验证：ssh root@115.191.54.21 "ss -tln | grep 33991"
+
+      # ====== 38789 端口（OpenClaw Gateway）永久仅本机 ======
+      # 容器内仍绑定 127.0.0.1:18789，宿主机通过 127.0.0.1:38789 转发
+      # 从开发机执行 ssh -L 38789:127.0.0.1:38789 root@115.191.54.21 即可访问
+      - "127.0.0.1:38789:18789"
+
+    # ============================================
+    # 数据卷：所有路径均在 /usrdata/faq-v2/ 下独立管理
+    # 不挂载宿主机 /root/.openclaw/，彻底隔离
+    # ============================================
+    volumes:
+      # OpenClaw 数据（独立管理，不与宿主机 openclaw 共享）
+      - /usrdata/faq-v2/openclaw-data:/home/node/.openclaw:rw
+      # FAQ-V2 应用数据
+      - /usrdata/faq-v2/data/tasks:/app/data/tasks:rw
+      - /usrdata/faq-v2/data/config:/app/config:rw
+      # 共享 workspace（agent 写入 + FAQ-V2 读取）
+      - /usrdata/faq-v2/workspace:/home/node/.openclaw/workspace:rw
+
+    # ============================================
+    # 安全配置
+    # ============================================
+    cap_drop:
+      - NET_RAW
+      - NET_ADMIN
+    cap_add:
+      - CHOWN
+      - SETUID
+      - SETGID
+    security_opt:
+      - no-new-privileges:true
+
+    # ============================================
+    # 健康检查
+    # ============================================
+    healthcheck:
+      test: ["/usr/local/bin/healthcheck.sh"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+
+    # ============================================
+    # 资源限制
+    # ============================================
     deploy:
       resources:
         limits:
@@ -54,13 +111,29 @@ services:
           cpus: '0.5'
           memory: 512M
 
-    # 日志配置
+    # ============================================
+    # 文件描述符与进程数限制
+    # ============================================
+    ulimits:
+      nproc: 1024
+      nofile:
+        soft: 65536
+        hard: 65536
+
+    # ============================================
+    # 日志配置（json-file 驱动，最大 50M × 5 文件）
+    # ============================================
     logging:
       driver: json-file
       options:
-        max-size: "20m"
+        max-size: "50m"
         max-file: "5"
+        labels: "service=faq-v2,env=prod"
 
-    # 安全选项
-    security_opt:
-      - no-new-privileges:true
+    networks:
+      - faq-v2-net
+
+networks:
+  faq-v2-net:
+    driver: bridge
+    name: faq-v2-net
