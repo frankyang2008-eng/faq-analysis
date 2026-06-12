@@ -1,74 +1,144 @@
-# FAQ-V2 Dockerfile - 基于 Debian Bookworm + 清华源
-# 与 app-faq-platform 完全独立的全新构建
+# ============================================
+# FAQ-V2 统一容器 Dockerfile
+# 三阶段：openclaw-deps → faq-deps → runtime
+# Version: v2.1.0
+# 构建时间: 2026-06-12
+# ============================================
 
-FROM node:22-bookworm-slim
+# ---- 镜像源配置 ----
+ARG NODE_IMAGE_REGISTRY=docker.m.daocloud.io/library/
+ARG NPM_REGISTRY=https://registry.npmmirror.com
+ARG DEBIAN_MIRROR=https://mirrors.tuna.tsinghua.edu.cn
 
-# 设置环境变量避免交互式安装
-ENV DEBIAN_FRONTEND=noninteractive
+# ============================================
+# 阶段 1：构建 OpenClaw 依赖
+# 使用完整 bookworm 镜像（含编译工具与 pnpm）
+# ============================================
+FROM ${NODE_IMAGE_REGISTRY}node:24-bookworm AS openclaw-deps
 
-# 配置 apt 清华源（提升国内下载速度与稳定性）
-RUN sed -i 's|deb.debian.org|mirrors.tuna.tsinghua.edu.cn|g' /etc/apt/sources.list.d/debian.sources 2>/dev/null \
-    || sed -i 's|deb.debian.org|mirrors.tuna.tsinghua.edu.cn|g' /etc/apt/sources.list
+ARG NPM_REGISTRY
+ARG DEBIAN_MIRROR
 
-# 安装系统级依赖
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends \
-        ca-certificates \
-        curl \
-        coreutils \
-    && rm -rf /var/lib/apt/lists/*
+WORKDIR /openclaw-build
 
-# 创建非 root 用户（UID/GID 与 app-faq-platform 错开，避免权限冲突）
-RUN groupadd -g 2001 appuser \
-    && useradd -d /home/appuser -s /bin/bash -u 2001 -g appuser appuser
+# 配置 Debian 清华源（apt 加速）
+RUN rm -f /etc/apt/sources.list.d/debian.sources && \
+    printf 'deb %s/debian/ bookworm main contrib non-free non-free-firmware\n' "${DEBIAN_MIRROR}" > /etc/apt/sources.list && \
+    printf 'deb %s/debian/ bookworm-updates main contrib non-free non-free-firmware\n' "${DEBIAN_MIRROR}" >> /etc/apt/sources.list && \
+    printf 'deb %s/debian-security/ bookworm-security main contrib non-free non-free-firmware\n' "${DEBIAN_MIRROR}" >> /etc/apt/sources.list && \
+    apt-get update && \
+    apt-get install -y --no-install-recommends ca-certificates && \
+    rm -rf /var/lib/apt/lists/*
 
+# 安装 pnpm 11.1.0（OpenClaw 使用的包管理器）
+RUN corepack enable && \
+    corepack prepare pnpm@11.1.0 --activate && \
+    npm config set registry "${NPM_REGISTRY}" && \
+    pnpm config set registry "${NPM_REGISTRY}"
+
+# 解压 OpenClaw tarball（构建上下文由 build.sh 准备到 build/openclaw-tgz/）
+COPY build/openclaw-tgz/openclaw-2026.6.5.tgz /tmp/openclaw.tgz
+RUN mkdir -p /openclaw-build && \
+    tar -xzf /tmp/openclaw.tgz -C /openclaw-build --strip-components=1 && \
+    pnpm install --prod --ignore-scripts \
+      --config.supportedArchitectures.os=linux \
+      --config.supportedArchitectures.cpu="$(node -p 'process.arch')" \
+      --config.supportedArchitectures.libc=glibc
+
+# ============================================
+# 阶段 2：构建 FAQ-V2 依赖
+# 与 OpenClaw 依赖分离，避免 npm 缓存互相干扰
+# ============================================
+FROM ${NODE_IMAGE_REGISTRY}node:24-bookworm AS faq-deps
+
+ARG NPM_REGISTRY
+
+WORKDIR /faq-build
+
+# 仅复制 package 文件，最大化利用 Docker 缓存
+COPY package.json package-lock.json* ./
+RUN npm config set registry "${NPM_REGISTRY}" && \
+    npm ci --omit=dev --ignore-scripts
+
+# ============================================
+# 阶段 3：最终运行镜像
+# 使用 bookworm-slim 减小体积，仅包含运行时必需组件
+# ============================================
+FROM ${NODE_IMAGE_REGISTRY}node:24-bookworm-slim AS runtime
+
+ARG DEBIAN_MIRROR
+ARG DEBIAN_MIRROR_HTTP=http://mirrors.tuna.tsinghua.edu.cn
+
+# 配置 apt 源：先 HTTP 源装 ca-certificates，再切回 HTTPS 源
+RUN rm -f /etc/apt/sources.list.d/debian.sources && \
+    printf 'deb %s/debian/ bookworm main contrib non-free non-free-firmware\n' "${DEBIAN_MIRROR_HTTP}" > /etc/apt/sources.list && \
+    printf 'deb %s/debian/ bookworm-updates main contrib non-free non-free-firmware\n' "${DEBIAN_MIRROR_HTTP}" >> /etc/apt/sources.list && \
+    printf 'deb %s/debian-security/ bookworm-security main contrib non-free non-free-firmware\n' "${DEBIAN_MIRROR_HTTP}" >> /etc/apt/sources.list && \
+    apt-get update && \
+    apt-get install -y --no-install-recommends ca-certificates && \
+    rm -rf /var/lib/apt/lists/* && \
+    printf 'deb %s/debian/ bookworm main contrib non-free non-free-firmware\n' "${DEBIAN_MIRROR}" > /etc/apt/sources.list && \
+    printf 'deb %s/debian/ bookworm-updates main contrib non-free non-free-firmware\n' "${DEBIAN_MIRROR}" >> /etc/apt/sources.list && \
+    printf 'deb %s/debian-security/ bookworm-security main contrib non-free non-free-firmware\n' "${DEBIAN_MIRROR}" >> /etc/apt/sources.list && \
+    apt-get update && \
+    apt-get install -y --no-install-recommends \
+        curl git hostname lsof openssl procps python3 tini dumb-init && \
+    rm -rf /var/lib/apt/lists/* && \
+    update-ca-certificates
+
+# 创建非 root 用户 node (uid 1000)，与宿主机数据卷属主对齐
+RUN groupadd -g 1000 node && useradd -u 1000 -g node -m -s /bin/bash node
+
+# 复制 OpenClaw 产物（从阶段 1）
+WORKDIR /opt/openclaw
+COPY --from=openclaw-deps --chown=node:node /openclaw-build/node_modules ./node_modules
+COPY --from=openclaw-deps --chown=node:node /openclaw-build/package.json .
+COPY --from=openclaw-deps --chown=node:node /openclaw-build/dist ./dist
+COPY --from=openclaw-deps --chown=node:node /openclaw-build/openclaw.mjs .
+COPY --from=openclaw-deps --chown=node:node /openclaw-build/skills ./skills
+COPY --from=openclaw-deps --chown=node:node /openclaw-build/docs ./docs
+
+# 复制 FAQ-V2 应用（从阶段 2）
 WORKDIR /app
+COPY --from=faq-deps --chown=node:node /faq-build/node_modules ./node_modules
+COPY --chown=node:node package.json ./
+COPY --chown=node:node src ./src
+COPY --chown=node:node public ./public
+COPY --chown=node:node scripts ./scripts
+COPY --chown=node:node config ./config
 
-# 复制 package 文件并安装依赖
-COPY package*.json ./
-RUN npm config set registry https://registry.npmmirror.com \
-    && npm install --omit=dev --no-audit --no-fund
+# 复制启动与健康检查脚本
+COPY --chown=node:node docker/entrypoint.sh /usr/local/bin/entrypoint.sh
+COPY --chown=node:node docker/healthcheck.sh /usr/local/bin/healthcheck.sh
+RUN chmod 755 /usr/local/bin/entrypoint.sh /usr/local/bin/healthcheck.sh
 
-# 复制应用代码
-COPY . .
+# 创建运行时目录（容器内初始属主为 root，挂载后由 entrypoint 修正为 node）
+RUN mkdir -p /home/node/.openclaw /home/node/.openclaw/agents /home/node/.openclaw/workspace \
+             /home/node/.openclaw/logs /app/data /app/config && \
+    chown -R node:node /home/node/.openclaw /app/data /app/config
 
-# 创建数据目录并设置权限
-RUN mkdir -p /data/tasks /app/config /home/appuser/.openclaw \
-    && chown -R appuser:appuser /data /app /home/appuser
+# OpenClaw 命令软链接（让 node 用户可直接调用 openclaw CLI）
+RUN ln -sf /opt/openclaw/openclaw.mjs /usr/local/bin/openclaw && \
+    chmod 755 /opt/openclaw/openclaw.mjs
 
-# 创建入口脚本：动态创建 openclaw 符号链接（因为 openclaw 在容器运行时挂载）
-RUN cat > /usr/local/bin/docker-entrypoint.sh << 'ENTRY_EOF'
-#!/bin/bash
-set -e
+# 健康检查：双端点（Gateway + FAQ-V2 端口）+ CLI 可用性
+HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=5 \
+  CMD /usr/local/bin/healthcheck.sh
 
-# 如果 openclaw 已挂载到 /usr/lib/node_modules/openclaw，创建符号链接
-if [ -f /usr/lib/node_modules/openclaw/openclaw.mjs ]; then
-  ln -sf /usr/lib/node_modules/openclaw/openclaw.mjs /usr/local/bin/openclaw
-  echo "[entrypoint] openclaw symlink created"
-else
-  echo "[entrypoint] WARNING: openclaw not found at /usr/lib/node_modules/openclaw"
-fi
+# 切换到非 root 用户（强化安全）
+USER node
+ENV NODE_ENV=production \
+    HOME=/home/node \
+    OPENCLAW_CONFIG_DIR=/home/node/.openclaw \
+    OPENCLAW_WORKSPACE_DIR=/home/node/.openclaw/workspace \
+    OPENCLAW_LOG_DIR=/home/node/.openclaw/logs \
+    OPENCLAW_GATEWAY_BIND=127.0.0.1 \
+    OPENCLAW_GATEWAY_PORT=18789 \
+    FAQ_V2_PORT=33991 \
+    TZ=Asia/Shanghai
 
-# 确保数据目录权限正确
-chown -R appuser:appuser /data /app/config /home/appuser 2>/dev/null || true
+# 声明监听端口：33991（FAQ-V2 业务）、38789（OpenClaw WebUI 经 SSH 隧道）
+EXPOSE 18789 33991 38789
 
-# 切换到非 root 用户并执行传入的命令
-exec gosu appuser "$@"
-ENTRY_EOF
-
-# 安装 gosu（用于安全降权，比 su 更适合容器）
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends gosu \
-    && rm -rf /var/lib/apt/lists/* \
-    && chmod +x /usr/local/bin/docker-entrypoint.sh
-
-# 暴露端口（FAQ-V2 使用 33991，与 app-faq-platform 3001 端口无冲突）
-EXPOSE 33991
-
-# 健康检查
-HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
-    CMD curl -fsS http://localhost:33991/api/health || exit 1
-
-# 使用入口脚本启动
-ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
-CMD ["node", "src/server.js"]
+# 使用 tini 作为 PID 1，正确处理信号与僵尸进程
+ENTRYPOINT ["tini", "-s", "--", "/usr/local/bin/entrypoint.sh"]
