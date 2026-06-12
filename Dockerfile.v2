@@ -67,22 +67,16 @@ RUN npm config set registry "${NPM_REGISTRY}" && \
 FROM ${NODE_IMAGE_REGISTRY}node:24-bookworm-slim AS runtime
 
 ARG DEBIAN_MIRROR
-ARG DEBIAN_MIRROR_HTTP=http://mirrors.tuna.tsinghua.edu.cn
 
-# 配置 apt 源：先 HTTP 源装 ca-certificates，再切回 HTTPS 源
+# 阶段 3 基础镜像（node:24-bookworm-slim）已预装 ca-certificates，
+# 这里只追加运行时必需组件
 RUN rm -f /etc/apt/sources.list.d/debian.sources && \
-    printf 'deb %s/debian/ bookworm main contrib non-free non-free-firmware\n' "${DEBIAN_MIRROR_HTTP}" > /etc/apt/sources.list && \
-    printf 'deb %s/debian/ bookworm-updates main contrib non-free non-free-firmware\n' "${DEBIAN_MIRROR_HTTP}" >> /etc/apt/sources.list && \
-    printf 'deb %s/debian-security/ bookworm-security main contrib non-free non-free-firmware\n' "${DEBIAN_MIRROR_HTTP}" >> /etc/apt/sources.list && \
-    apt-get update && \
-    apt-get install -y --no-install-recommends ca-certificates && \
-    rm -rf /var/lib/apt/lists/* && \
     printf 'deb %s/debian/ bookworm main contrib non-free non-free-firmware\n' "${DEBIAN_MIRROR}" > /etc/apt/sources.list && \
     printf 'deb %s/debian/ bookworm-updates main contrib non-free non-free-firmware\n' "${DEBIAN_MIRROR}" >> /etc/apt/sources.list && \
     printf 'deb %s/debian-security/ bookworm-security main contrib non-free non-free-firmware\n' "${DEBIAN_MIRROR}" >> /etc/apt/sources.list && \
     apt-get update && \
     apt-get install -y --no-install-recommends \
-        curl git hostname lsof openssl procps python3 tini dumb-init && \
+        curl git hostname lsof openssl procps tini && \
     rm -rf /var/lib/apt/lists/* && \
     update-ca-certificates
 
