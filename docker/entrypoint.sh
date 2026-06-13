@@ -58,6 +58,27 @@ else
 fi
 
 # ============================================
+# 2.5 确保 gateway.controlUi.allowedOrigins 包含 SSH 隧道访问场景
+# 解决：浏览器通过 SSH 隧道访问 http://127.0.0.1:38789 时
+#       OpenClaw Gateway 拒绝 WebSocket 握手 (origin-mismatch / code 4008)
+# 设计：仅当配置缺失时写入；存在则不动，不破坏用户自定义
+# 备注：环境变量 OPENCLAW_GATEWAY_CONTROL_UI_ALLOWED_ORIGINS 因驼峰转换问题
+#       不会被 OpenClaw 自动识别，必须通过 config set 显式写入
+# ============================================
+DEFAULT_ALLOWED_ORIGINS='["http://127.0.0.1:38789","http://localhost:38789","http://127.0.0.1:18789"]'
+CURRENT_ORIGINS="$(openclaw config get gateway.controlUi.allowedOrigins 2>/dev/null || echo '')"
+if [ -z "$CURRENT_ORIGINS" ] || echo "$CURRENT_ORIGINS" | grep -qi 'not found'; then
+    log "首次启动：写入 gateway.controlUi.allowedOrigins 默认白名单"
+    if openclaw config set gateway.controlUi.allowedOrigins "$DEFAULT_ALLOWED_ORIGINS" >/dev/null 2>&1; then
+        log "已写入 allowedOrigins=$DEFAULT_ALLOWED_ORIGINS"
+    else
+        log "WARN: 写入 allowedOrigins 失败（已存在或权限问题），继续启动"
+    fi
+else
+    log "gateway.controlUi.allowedOrigins 已配置，跳过写入"
+fi
+
+# ============================================
 # 3. 启动 OpenClaw Gateway（后台）
 # --bind 合法值：loopback / lan / tailnet / auto / custom
 # 容器内使用 lan 暴露给同 docker 网络的服务（通过宿主机 38789 SSH 隧道访问）

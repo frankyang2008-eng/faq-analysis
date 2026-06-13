@@ -16,7 +16,7 @@ services:
         NODE_IMAGE_REGISTRY: docker.m.daocloud.io/library/
         NPM_REGISTRY: https://registry.npmmirror.com
         DEBIAN_MIRROR: https://mirrors.tuna.tsinghua.edu.cn
-    image: faq-v2-openclaw:2026.06.12-r3
+    image: faq-v2-openclaw:2026.06.12-r4
     container_name: FAQ-V2
     hostname: faq-v2
     restart: unless-stopped
@@ -39,8 +39,11 @@ services:
       OPENCLAW_GATEWAY_BIND: lan
       OPENCLAW_GATEWAY_PORT: "18789"
       OPENCLAW_GATEWAY_TOKEN: ${OPENCLAW_GATEWAY_TOKEN}
-      # 允许从宿主机 SSH 隧道（127.0.0.1:38789）和容器内访问
-      OPENCLAW_GATEWAY_CONTROL_UI_ALLOWED_ORIGINS: '["http://127.0.0.1:18789","http://127.0.0.1:38789","http://localhost:38789"]'
+      # 允许从宿主机 SSH 隧道（127.0.0.1:38789）访问 Control UI
+      # 说明：以下 env var 在 OpenClaw 中不生效（CONTROL_UI 不会被自动驼峰转换为 controlUi）
+      # 实际由 entrypoint.sh 的 step 2.5 通过 `openclaw config set` 写入 openclaw.json 持久化
+      # 保留此变量仅作为部署文档级别的"意图声明"，运维可一目了然知道允许的 origin 范围
+      # OPENCLAW_GATEWAY_CONTROL_UI_ALLOWED_ORIGINS: '["http://127.0.0.1:18789","http://127.0.0.1:38789","http://localhost:38789"]'
       FAQ_V2_PORT: "33991"
       # PORT 是 src/utils/config.js 实际读取的变量（默认 3000，需要显式设为 33991）
       PORT: "33991"
