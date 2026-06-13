@@ -16,10 +16,18 @@ services:
         NODE_IMAGE_REGISTRY: docker.m.daocloud.io/library/
         NPM_REGISTRY: https://registry.npmmirror.com
         DEBIAN_MIRROR: https://mirrors.tuna.tsinghua.edu.cn
-    image: faq-v2-openclaw:2026.06.12-r4
+    image: faq-v2-openclaw:2026.06.12-r5
     container_name: FAQ-V2
     hostname: faq-v2
     restart: unless-stopped
+
+    # ============================================
+    # 额外 hosts：让容器内通过 host.docker.internal 访问宿主机
+    # 用途：访问宿主机 ollama-server (11434 端口)，用于 memorySearch (bge-m3 嵌入)
+    # 机制：host-gateway 由 Docker 自动解析为宿主机网关 IP（172.17.0.1）
+    # ============================================
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
 
     # ============================================
     # 环境变量
@@ -52,8 +60,10 @@ services:
       API_KEY: ${FAQ_V2_API_KEY}
       # FAQ-V2 任务目录（容器内绝对路径，OpenClaw agent 与 FAQ-V2 共享同一挂载源）
       DATA_DIR: /app/data/tasks
-      # OpenClaw agent 在容器内执行，传给 agent 的 --task-dir 必须是容器内路径
-      HOST_DATA_DIR: /app/data/tasks
+      # OpenClaw agent 在容器内执行，传给 agent 的 --task-dir 必须在 workspace 内
+      # 通过 entrypoint.sh 创建 symlink: /home/node/.openclaw/workspace/tasks → /app/data/tasks
+      # 这样 agent 看到的 task 路径在 workspace 内（符合 OpenClaw 安全约束），实际数据共享
+      HOST_DATA_DIR: /home/node/.openclaw/workspace/tasks
       TZ: Asia/Shanghai
 
     # ============================================

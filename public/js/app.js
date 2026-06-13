@@ -248,6 +248,10 @@ document.addEventListener('alpine:init', () => {
       this.currentTaskId = null;
       this.imageValidationResult = null;
       this.currentStep = 1;
+      // 同步清空 DOM input.value（双重保险）
+      // 防止任务创建后用户选相同文件名时 change 事件不触发
+      if (this.$refs.originalInput) this.$refs.originalInput.value = '';
+      if (this.$refs.faqInput) this.$refs.faqInput.value = '';
     },
 
     // 上传图片并验证（图片检测后使用）
@@ -556,6 +560,10 @@ document.addEventListener('alpine:init', () => {
       } else if (type === 'faq' && files[0]) {
         this.faqFile = files[0];
       }
+      // 重置 input.value，确保下次选"相同文件"也能触发 change 事件
+      // （HTML input type=file 经典 bug：浏览器判定 value 未变就不派发 change）
+      // 与 handleDirectorySelect 保持一致的处理方式
+      event.target.value = '';
     },
 
     // 文件拖拽处理

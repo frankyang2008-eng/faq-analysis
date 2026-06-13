@@ -58,6 +58,42 @@ else
 fi
 
 # ============================================
+# 2.4 创建 workspace/tasks symlink（关键！）
+# 解决：OpenClaw agent 受 workspace 边界约束，无法访问 /app/data/tasks
+# 方案：在 workspace 内建符号链接，让 agent 看到 task 路径在 workspace 内
+#   /home/node/.openclaw/workspace/tasks → /app/data/tasks
+# 这样 agent 的 --task-dir /home/node/.openclaw/workspace/tasks/task-XXX 
+# 既符合 OpenClaw 安全边界，又能访问真实数据（透过 symlink）
+# ============================================
+WORKSPACE_DIR="/home/node/.openclaw/workspace"
+WORKSPACE_TASKS_LINK="$WORKSPACE_DIR/tasks"
+REAL_TASKS_DIR="/app/data/tasks"
+
+# 确保 workspace 目录存在（一般已由挂载创建）
+mkdir -p "$WORKSPACE_DIR" 2>/dev/null || true
+
+# 仅当 symlink 不存在或指向错误时才创建（幂等）
+if [ -L "$WORKSPACE_TASKS_LINK" ]; then
+    CURRENT_TARGET="$(readlink "$WORKSPACE_TASKS_LINK" 2>/dev/null || echo '')"
+    if [ "$CURRENT_TARGET" = "$REAL_TASKS_DIR" ]; then
+        log "workspace/tasks symlink 已存在且正确，跳过"
+    else
+        log "workspace/tasks symlink 指向错误（$CURRENT_TARGET），重建"
+        rm -f "$WORKSPACE_TASKS_LINK"
+        ln -s "$REAL_TASKS_DIR" "$WORKSPACE_TASKS_LINK"
+        log "已创建 symlink: $WORKSPACE_TASKS_LINK → $REAL_TASKS_DIR"
+    fi
+elif [ -e "$WORKSPACE_TASKS_LINK" ]; then
+    fatal "workspace/tasks 已存在但不是 symlink: $WORKSPACE_TASKS_LINK"
+    fatal "请手动清理：rm -rf $WORKSPACE_TASKS_LINK"
+    sleep 30
+    exit 1
+else
+    ln -s "$REAL_TASKS_DIR" "$WORKSPACE_TASKS_LINK"
+    log "已创建 symlink: $WORKSPACE_TASKS_LINK → $REAL_TASKS_DIR"
+fi
+
+# ============================================
 # 2.5 确保 gateway.controlUi.allowedOrigins 包含 SSH 隧道访问场景
 # 解决：浏览器通过 SSH 隧道访问 http://127.0.0.1:38789 时
 #       OpenClaw Gateway 拒绝 WebSocket 握手 (origin-mismatch / code 4008)
