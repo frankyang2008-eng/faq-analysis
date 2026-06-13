@@ -6,6 +6,14 @@ let tempDir;
 let configDir;
 let originalConfigContent;
 
+// 测试用 helper：写完整三件套到 outputDir，触发 checkOutput().complete=true
+// 用途：替代旧版本只写 report.md 的写法（新版 checkOutput 严格校验三个必需文件）
+function writeCompleteOutput(outputDir) {
+  fs.writeFileSync(path.join(outputDir, 'revised-faq.md'), '# Revised FAQ');
+  fs.writeFileSync(path.join(outputDir, 'analysis-report.md'), '# Analysis Report');
+  fs.writeFileSync(path.join(outputDir, 'score-summary.json'), '{"total_questions":1}');
+}
+
 // Setup before mocking
 beforeAll(() => {
   tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'faq-runner-test-'));
@@ -220,7 +228,7 @@ describe('OpenClawRunner', () => {
       
       // Create output file to simulate agent writing
       const outputDir = path.join(tempDir, taskId, 'output');
-      fs.writeFileSync(path.join(outputDir, 'report.md'), '# Report');
+      writeCompleteOutput(outputDir);
       
       await openclawRunner.runAnalysis(taskId, 'test-agent');
       
@@ -398,7 +406,7 @@ describe('OpenClawRunner', () => {
       fileManager.createTask(taskId, 'orig.md', 'faq.md');
       // Create output file
       const outputDir = path.join(tempDir, taskId, 'output');
-      fs.writeFileSync(path.join(outputDir, 'report.md'), '# Done');
+      writeCompleteOutput(outputDir);
       
       // Call without specifying agentId - should use default
       await openclawRunner.runAnalysis(taskId);
@@ -427,7 +435,7 @@ describe('OpenClawRunner', () => {
       const taskId = `task-${today}-018`;
       fileManager.createTask(taskId, 'orig.md', 'faq.md');
       const outputDir = path.join(tempDir, taskId, 'output');
-      fs.writeFileSync(path.join(outputDir, 'report.md'), '# Done');
+      writeCompleteOutput(outputDir);
       
       await openclawRunner.runAnalysis(taskId, 'test-agent');
       
@@ -455,15 +463,21 @@ describe('OpenClawRunner', () => {
       const taskId = `task-${today}-020`;
       fileManager.createTask(taskId, 'orig.md', 'faq.md');
       
-      // Mock checkOutput: first call returns false (in runAnalysis), 
-      // then returns true on first call in waitForOutput
+      // Mock checkOutput: first call returns incomplete (in runAnalysis), 
+      // then returns complete on first call in waitForOutput
       let checkCount = 0;
       jest.spyOn(fileManager, 'checkOutput').mockImplementation(() => {
         checkCount++;
         if (checkCount >= 2) {
-          return { hasOutput: true, files: ['report.md'] };
+          // 完整三件套：触发 complete=true 走入 success 分支
+          return {
+            hasOutput: true,
+            complete: true,
+            files: ['revised-faq.md', 'analysis-report.md', 'score-summary.json'],
+            missing: []
+          };
         }
-        return { hasOutput: false, files: [] };
+        return { hasOutput: false, complete: false, files: [], missing: ['revised-faq.md', 'analysis-report.md', 'score-summary.json'] };
       });
       
       await openclawRunner.runAnalysis(taskId, 'test-agent');
@@ -520,7 +534,7 @@ describe('OpenClawRunner', () => {
       fileManager.createTask(taskId, 'orig.md', 'faq.md');
       // Create output to avoid waitForOutput
       const outputDir = path.join(tempDir, taskId, 'output');
-      fs.writeFileSync(path.join(outputDir, 'report.md'), '# Report');
+      writeCompleteOutput(outputDir);
       
       await openclawRunner.runAnalysis(taskId, 'test-agent');
       
@@ -544,7 +558,7 @@ describe('OpenClawRunner', () => {
           const outputDir = path.join(tempDir, `task-${today}-019`, 'output');
           if (fs.existsSync(path.dirname(outputDir))) {
             fs.mkdirSync(outputDir, { recursive: true });
-            fs.writeFileSync(path.join(outputDir, 'report.md'), '# Done after nudge');
+            writeCompleteOutput(outputDir);
           }
           cb(null, JSON.stringify({ status: 'ok', result: {} }), '');
         }
@@ -792,7 +806,7 @@ describe('OpenClawRunner', () => {
       const taskId = `task-${today}-030`;
       fileManager.createTask(taskId, 'orig.md', 'faq.md');
       const outputDir = path.join(tempDir, taskId, 'output');
-      fs.writeFileSync(path.join(outputDir, 'report.md'), '# Report');
+      writeCompleteOutput(outputDir);
       
       await openclawRunner.runAnalysis(taskId, 'test-agent');
       
@@ -830,7 +844,7 @@ describe('OpenClawRunner', () => {
       fileManager.updateMeta(taskId, { status: 'failed', failReason: '之前的错误' });
       
       const outputDir = path.join(tempDir, taskId, 'output');
-      fs.writeFileSync(path.join(outputDir, 'report.md'), '# Report');
+      writeCompleteOutput(outputDir);
       
       await openclawRunner.runAnalysis(taskId, 'test-agent');
       
@@ -883,14 +897,20 @@ describe('OpenClawRunner', () => {
       const taskId = `task-${today}-033`;
       fileManager.createTask(taskId, 'orig.md', 'faq.md');
       
-      // Mock checkOutput to simulate output appearing after polling
+      // Mock checkOutput to simulate complete output appearing after polling
       let checkCount = 0;
       jest.spyOn(fileManager, 'checkOutput').mockImplementation(() => {
         checkCount++;
         if (checkCount >= 2) {
-          return { hasOutput: true, files: ['report.md'] };
+          // 完整三件套
+          return {
+            hasOutput: true,
+            complete: true,
+            files: ['revised-faq.md', 'analysis-report.md', 'score-summary.json'],
+            missing: []
+          };
         }
-        return { hasOutput: false, files: [] };
+        return { hasOutput: false, complete: false, files: [], missing: ['revised-faq.md', 'analysis-report.md', 'score-summary.json'] };
       });
       
       await openclawRunner.runAnalysis(taskId, 'test-agent');
@@ -947,7 +967,7 @@ describe('OpenClawRunner', () => {
       const taskId = `task-${today}-035`;
       fileManager.createTask(taskId, 'orig.md', 'faq.md');
       const outputDir = path.join(tempDir, taskId, 'output');
-      fs.writeFileSync(path.join(outputDir, 'report.md'), '# Report');
+      writeCompleteOutput(outputDir);
       
       await openclawRunner.runAnalysis(taskId, 'test-agent');
       

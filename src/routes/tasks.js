@@ -168,6 +168,10 @@ router.get('/:taskId/agent-info', validateTaskId, async (req, res) => {
     const elapsedSec = Math.max(0, Math.round((Date.now() - triggeredAt) / 1000));
 
     // 基础信息：即使 CLI 调用失败也能返回
+    // outputReady 反映前端关心的"是否可以查看完整结果"，使用严格判定（complete=三件套齐全）
+    // outputPartial 给前端额外信息：仅有部分产物（agent 中断或失败）
+    // failCategory / terminalError 来自 trajectory watcher，用于区分 length 截断、超时、中止等失败原因
+    const outputCheck = fileManager.checkOutput(taskId);
     const baseInfo = {
       taskId,
       agentId,
@@ -175,7 +179,13 @@ router.get('/:taskId/agent-info', validateTaskId, async (req, res) => {
       sessionKey: meta.sessionKey,
       triggeredAt: meta.triggeredAt,
       elapsedSec,
-      outputReady: fileManager.checkOutput(taskId).hasOutput
+      outputReady: outputCheck.complete,
+      outputPartial: outputCheck.hasOutput && !outputCheck.complete,
+      outputMissing: outputCheck.missing,
+      // watcher 透传字段：由 openclawRunner 在终态时回写到 meta
+      failCategory: meta.failCategory || null,
+      failReason: meta.failReason || null,
+      terminalError: meta.terminalError || null
     };
 
     // 调用 openclaw sessions list 获取本任务对应的 session 详情

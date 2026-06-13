@@ -8,10 +8,20 @@ const fileManager = require('./fileManager');
 const configManager = require('./configManager');
 const config = require('../utils/config');
 const queueManager = require('./queueManager');
+const trajectoryWatcher = require('./trajectoryWatcher');
 
 const execFileAsync = promisify(execFile);
 
 const LOG_PREFIX = '[OpenClawRunner]';
+
+// trajectory watcher 灰度开关：默认开启（可设为 'false' 显式关闭）
+// 设计为旁路只读：watcher 只读 trajectory.jsonl，不影响 OpenClaw 行为
+const ENABLE_TRAJECTORY_WATCHER = process.env.ENABLE_TRAJECTORY_WATCHER !== 'false';
+
+// trajectory 目录路径（由环境变量定制，默认遵循 OpenClaw 约定）
+// 容器内默认: /home/node/.openclaw/agents/<agentId>/sessions/
+const TRAJECTORY_BASE_DIR = process.env.OPENCLAW_AGENTS_DIR
+  || (process.env.HOME ? path.join(process.env.HOME, '.openclaw', 'agents') : '/home/node/.openclaw/agents');
 
 /**
  * 统一封装：所有 openclaw CLI 调用
@@ -121,15 +131,104 @@ async function waitForOutput(taskId, _agentConfig, maxWaitMs = 1800000, interval
   while (Date.now() - startWait < maxWaitMs) {
     await new Promise(r => setTimeout(r, intervalMs));
     const check = fileManager.checkOutput(taskId);
-    if (check.hasOutput) {
-      console.log(`${LOG_PREFIX} 轮询检测到输出文件: ${check.files.join(', ')}`);
+    if (check.complete) {
+      console.log(`${LOG_PREFIX} 轮询检测到完整输出: ${check.files.join(', ')}`);
       return check;
+    }
+    if (check.hasOutput) {
+      // 有部分产物但未完整：仍需继续等待，记录缺失项以便观测
+      console.log(`${LOG_PREFIX} 已有部分产物 [${check.files.join(', ')}]，仍缺 [${check.missing.join(', ')}]，继续等待...`);
     }
 
     const elapsed = Math.round((Date.now() - startWait) / 1000);
     console.log(`${LOG_PREFIX} 等待输出文件... (${elapsed}s/${Math.round(maxWaitMs/1000)}s)`);
   }
-  return { hasOutput: false, files: [] };
+  // 超时：返回最后一次检查结果（可能 hasOutput=true 但 complete=false）
+  return fileManager.checkOutput(taskId);
+}
+
+/**
+ * waitForOutput 的 watcher 感知版本
+ * 在轮询过程中，如果 watcher 报告失败终态，立刻返回（不再等满 maxWaitMs）
+ *
+ * @param {string} taskId
+ * @param {object} _agentConfig
+ * @param {number} maxWaitMs
+ * @param {number} intervalMs
+ * @param {Function} getWatcherTerminal - 返回当前 watcherTerminal 对象（实时取值）
+ */
+async function waitForOutputWithWatcher(taskId, _agentConfig, maxWaitMs, intervalMs, getWatcherTerminal) {
+  const startWait = Date.now();
+  while (Date.now() - startWait < maxWaitMs) {
+    await new Promise(r => setTimeout(r, intervalMs));
+    const check = fileManager.checkOutput(taskId);
+    if (check.complete) {
+      console.log(`${LOG_PREFIX} 轮询检测到完整输出: ${check.files.join(', ')}`);
+      return check;
+    }
+    // 关键改进：每次轮询都检查 watcher 终态，命中失败立即返回
+    const watcher = typeof getWatcherTerminal === 'function' ? getWatcherTerminal() : null;
+    const earlyFail = checkWatcherShortCircuit(watcher);
+    if (earlyFail) {
+      console.warn(`${LOG_PREFIX} 任务 ${taskId}: 轮询过程中 watcher 报告失败 (${earlyFail.category})，提前返回`);
+      // 返回 check，让主流程统一处理（fail + recordTerminal）
+      return check;
+    }
+    if (check.hasOutput) {
+      console.log(`${LOG_PREFIX} 已有部分产物 [${check.files.join(', ')}]，仍缺 [${check.missing.join(', ')}]，继续等待...`);
+    }
+    const elapsed = Math.round((Date.now() - startWait) / 1000);
+    console.log(`${LOG_PREFIX} 等待输出文件... (${elapsed}s/${Math.round(maxWaitMs/1000)}s)`);
+  }
+  return fileManager.checkOutput(taskId);
+}
+
+/**
+ * 决定 watcher 终态是否应当短路主流程
+ * 仅 error 类终态才短路；success/null 让主流程继续给文件落盘留时间
+ * @returns {object|null} 短路返回 watcherTerminal，否则 null
+ */
+function checkWatcherShortCircuit(watcherTerminal) {
+  if (!watcherTerminal) return null;
+  const cat = watcherTerminal.category;
+  if (!cat || cat === 'success') return null;
+  // 失败类终态：length-truncated / aborted / timeout / non-deliverable / unknown-error / interrupted
+  return watcherTerminal;
+}
+
+/**
+ * 把 watcher 报告的终态写入 meta.json 的失败原因字段
+ * 让前端 / 用户可以看到精确的失败分类
+ */
+function recordTerminalToMeta(taskId, watcherTerminal, outputCheck) {
+  if (!watcherTerminal) return;
+  try {
+    fileManager.updateMeta(taskId, {
+      failCategory: watcherTerminal.category,
+      failReason: watcherTerminal.reason,
+      terminalError: watcherTerminal.raw && watcherTerminal.raw.data ? watcherTerminal.raw.data.terminalError : null,
+      partialOutputs: outputCheck && outputCheck.files ? outputCheck.files : [],
+      missingOutputs: outputCheck && outputCheck.missing ? outputCheck.missing : []
+    });
+  } catch (e) {
+    console.warn(`${LOG_PREFIX} 写入 watcher 终态到 meta 失败（已忽略）: ${e.message}`);
+  }
+}
+
+/**
+ * 清理 watcher 资源
+ * @param {EventEmitter|null} watcherHandle
+ * @param {*} watcherStartPoll - setInterval 句柄
+ */
+function cleanupWatcher(watcherHandle, watcherStartPoll) {
+  try {
+    if (watcherStartPoll) clearInterval(watcherStartPoll);
+  } catch (_) {}
+  try {
+    if (watcherHandle && typeof watcherHandle.close === 'function') {
+      watcherHandle.close('runner-finalize');
+    }
+  } catch (_) {}
 }
 
 /**
@@ -254,14 +353,76 @@ async function runAnalysis(taskId, agentId) {
       agentId: agentConfig.id,
       model: agentConfig.model,
       sessionKey: sessionKey,
-      failReason: null
+      failReason: null,
+      failCategory: null,
+      terminalError: null
     });
 
     console.log(`${LOG_PREFIX} 开始分析任务 ${taskId}，使用 Agent: ${agentConfig.id} (${agentConfig.model})`);
 
+    // ============================================
+    // 启动 trajectory watcher（旁路只读，不影响主流程）
+    // 收益：实时识别 length 截断 / non_deliverable 等终态，5 秒内回写 meta
+    // 失败回退：watcher 任何错误都不抛出，主流程仍走 fileManager 文件轮询
+    // ============================================
+    let watcherHandle = null;
+    let watcherTerminal = null; // 由 watcher 设置，主流程在判定完成时使用
+    if (ENABLE_TRAJECTORY_WATCHER) {
+      try {
+        // OpenClaw 把 sessions 放在 agents/<agentId>/sessions/，
+        // 由于 sessionId 是 OpenClaw 生成的 UUID，这里通过 sessionKey 反查文件
+        // 为减少全量扫描，把 watcher 入口锁定到 agents/<agentId>/sessions
+        const sessionsDir = path.join(TRAJECTORY_BASE_DIR, agentConfig.id, 'sessions');
+        // 立刻尝试一次（CLI 还没启动，多半找不到，没关系）；watcher 正式启动会在 CLI 之后
+        const _preview = trajectoryWatcher.findTrajectoryBySessionKey(sessionsDir, sessionKey);
+        if (_preview) {
+          console.log(`${LOG_PREFIX} 任务 ${taskId}: 已发现旧 trajectory（可能是同 sessionKey 重跑）: ${_preview}`);
+        }
+        // watcher 在 CLI 启动后再正式起，因为 sessionId 文件需要等 OpenClaw 创建
+      } catch (e) {
+        console.warn(`${LOG_PREFIX} trajectory watcher 初始化失败，回退到文件轮询: ${e.message}`);
+      }
+    }
+
     // 构造命令
     const { cmd, args } = buildCommand(taskId, agentConfig, sessionKey);
     console.log(`${LOG_PREFIX} 执行命令: ${cmd} ${args.join(' ')}`);
+
+    // 启动 trajectory watcher：在 CLI 启动后短延迟开始扫描 sessions 目录
+    // 这里用一个轻量轮询：每 2 秒扫描 sessionsDir，找到 sessionKey 匹配的文件后挂 watcher
+    let watcherStartPoll = null;
+    if (ENABLE_TRAJECTORY_WATCHER) {
+      const sessionsDir = path.join(TRAJECTORY_BASE_DIR, agentConfig.id, 'sessions');
+      let elapsed = 0;
+      const pollIntervalMs = 2000;
+      // OpenClaw 实测可能延迟 60-90 秒才创建 trajectory.jsonl（取决于 prompt 加载、模型握手），
+      // 设为 5 分钟给足裕度；setInterval 在找到文件后会自动 clearInterval，正常情况不会跑满
+      const maxPollMs = 5 * 60 * 1000;
+      watcherStartPoll = setInterval(() => {
+        if (watcherHandle || elapsed >= maxPollMs) {
+          clearInterval(watcherStartPoll);
+          watcherStartPoll = null;
+          return;
+        }
+        elapsed += pollIntervalMs;
+        const trajPath = trajectoryWatcher.findTrajectoryBySessionKey(sessionsDir, sessionKey);
+        if (!trajPath) return;
+        try {
+          watcherHandle = trajectoryWatcher.watch({ trajectoryPath: trajPath, taskId });
+          console.log(`${LOG_PREFIX} 任务 ${taskId}: trajectory watcher 已挂载 -> ${trajPath}`);
+          watcherHandle.on('terminal', (terminal) => {
+            // 缓存终态供主流程使用；不立刻 fail/complete，让主流程统一收口
+            watcherTerminal = terminal;
+            console.log(`${LOG_PREFIX} 任务 ${taskId}: watcher 检测到终态 category=${terminal.category} reason="${terminal.reason}"`);
+          });
+          watcherHandle.on('error', (err) => {
+            console.warn(`${LOG_PREFIX} 任务 ${taskId}: watcher 错误（已忽略，回退主流程）: ${err.message}`);
+          });
+        } catch (e) {
+          console.warn(`${LOG_PREFIX} 任务 ${taskId}: watcher 挂载失败（已忽略）: ${e.message}`);
+        }
+      }, pollIntervalMs);
+    }
 
     // 执行 CLI
     let stdout, stderr;
@@ -370,29 +531,60 @@ async function runAnalysis(taskId, agentId) {
       console.log(`${LOG_PREFIX} 解析到输出路径: report=${outputPaths.reportPath}, summary=${outputPaths.summaryPath}`);
     }
 
-    // 检查 output 目录是否有文件生成
+    // 检查 output 目录是否有完整三件套产物（revised-faq.md / analysis-report.md / score-summary.json）
     // 注意：取消原"完成信号催逼"逻辑，不再自动发送任何催促
     let outputCheck = fileManager.checkOutput(taskId);
 
-    if (!outputCheck.hasOutput) {
-      // CLI 可能在 agent 完成文件写入前就返回了
+    let maxPollMs = 0;
+    if (!outputCheck.complete) {
+      // CLI 可能在 agent 完成文件写入前就返回了；或 agent 只写了部分文件
       // 仅做纯轮询等待，不催促（用户可手动点击"催促 Agent"按钮）
       const agentTimeout = (agentConfig.timeout || 600);
-      const maxPollMs = Math.max(agentTimeout * 3, 1800) * 1000; // 至少等待 agent timeout 的 3 倍，最少 30 分钟
-      console.log(`${LOG_PREFIX} 任务 ${taskId}: CLI 已返回但无输出文件，开始轮询等待 (最长 ${Math.round(maxPollMs/1000)}s)...`);
-      outputCheck = await waitForOutput(taskId, agentConfig, maxPollMs, 15000);
+      maxPollMs = Math.max(agentTimeout * 3, 1800) * 1000; // 至少等待 agent timeout 的 3 倍，最少 30 分钟
+      const missingHint = outputCheck.missing && outputCheck.missing.length > 0
+        ? `缺 [${outputCheck.missing.join(', ')}]`
+        : '无任何产物';
+      console.log(`${LOG_PREFIX} 任务 ${taskId}: CLI 已返回但产物不完整（${missingHint}），开始轮询等待 (最长 ${Math.round(maxPollMs/1000)}s)...`);
+
+      // ============================================
+      // watcher 短路：如果 trajectory 已经报告终态错误，立刻失败，不再轮询等待
+      // 收益：把"等 30 分钟才超时"缩短为"5 秒内即知失败"
+      // 安全网：仅在 watcher 报告 error 类终态且产物不完整时才短路；success 则继续走轮询给文件落盘留时间
+      // ============================================
+      const earlyFail = checkWatcherShortCircuit(watcherTerminal);
+      if (earlyFail) {
+        console.warn(`${LOG_PREFIX} 任务 ${taskId}: trajectory watcher 报告失败 (${earlyFail.category})，提前结束等待`);
+        recordTerminalToMeta(taskId, earlyFail, outputCheck);
+        cleanupWatcher(watcherHandle, watcherStartPoll);
+        queueManager.fail(taskId);
+        return;
+      }
+
+      outputCheck = await waitForOutputWithWatcher(
+        taskId, agentConfig, maxPollMs, 15000,
+        () => watcherTerminal // 让 waitForOutput 持续看 watcher 终态
+      );
     }
 
-    if (!outputCheck.hasOutput) {
+    if (!outputCheck.complete) {
       // 注意：取消原"超时自动标 failed"逻辑
       // 任务最终状态完全由用户决策：系统不擅自终止或标记失败
       // 释放并发槽位，但保持任务状态为 analyzing（前端可见），由用户决定放弃或继续
-      console.warn(`${LOG_PREFIX} 任务 ${taskId}：轮询等待超时（${Math.round(maxPollMs/1000)}s）仍未检测到输出文件，保持 analyzing 状态等待用户决策`);
+      const missingHint = outputCheck.missing && outputCheck.missing.length > 0
+        ? `仍缺 [${outputCheck.missing.join(', ')}]`
+        : '完全无产物';
+      console.warn(`${LOG_PREFIX} 任务 ${taskId}：轮询等待超时（${Math.round(maxPollMs/1000)}s）${missingHint}，保持 analyzing 状态等待用户决策`);
+      // 即使超时也尝试把 watcher 收集到的失败原因写入 meta，便于前端展示
+      if (watcherTerminal && watcherTerminal.category && watcherTerminal.category !== 'success') {
+        recordTerminalToMeta(taskId, watcherTerminal, outputCheck);
+      }
+      cleanupWatcher(watcherHandle, watcherStartPoll);
       queueManager.fail(taskId);
       return;
     }
 
     // 成功完成
+    cleanupWatcher(watcherHandle, watcherStartPoll);
     const duration = Math.round((Date.now() - startTime) / 1000);
     console.log(`${LOG_PREFIX} 任务 ${taskId} 分析完成，耗时 ${duration}s，输出文件: ${outputCheck.files.join(', ')}`);
     fileManager.updateMeta(taskId, {
