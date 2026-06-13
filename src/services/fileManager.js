@@ -261,9 +261,21 @@ class FileManager {
 
   checkOutput(taskId) {
     const outputDir = path.join(this.dataDir, taskId, 'output');
-    if (!fs.existsSync(outputDir)) return { hasOutput: false, files: [] };
-    const files = fs.readdirSync(outputDir).filter(f => f.endsWith('.md'));
-    return { hasOutput: files.length > 0, files };
+    // SKILL.md 约定：FAQ 分析任务必须生成的三个产物
+    const REQUIRED_FILES = ['revised-faq.md', 'analysis-report.md', 'score-summary.json'];
+    if (!fs.existsSync(outputDir)) {
+      return { hasOutput: false, complete: false, files: [], missing: [...REQUIRED_FILES] };
+    }
+    // 列出所有产物文件（.md 与 .json 都纳入，避免漏掉 score-summary.json）
+    const allFiles = fs.readdirSync(outputDir).filter((f) => /\.(md|json)$/i.test(f));
+    // 计算缺失的必需文件
+    const missing = REQUIRED_FILES.filter((req) => !allFiles.includes(req));
+    return {
+      hasOutput: allFiles.length > 0,
+      complete: missing.length === 0,
+      files: allFiles,
+      missing
+    };
   }
 
   getOutputContent(taskId, filename) {

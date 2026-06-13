@@ -166,26 +166,50 @@ describe('FileManager', () => {
   });
 
   describe('checkOutput()', () => {
-    test('returns hasOutput:false when no output files', () => {
+    test('returns hasOutput:false and complete:false when no output files', () => {
       fileManager.createTask('task-20260610-001', 'a.md', 'b.md');
       const result = fileManager.checkOutput('task-20260610-001');
       expect(result.hasOutput).toBe(false);
+      expect(result.complete).toBe(false);
       expect(result.files).toEqual([]);
+      // 缺失列表应包含全部三个必需文件
+      expect(result.missing).toEqual(['revised-faq.md', 'analysis-report.md', 'score-summary.json']);
     });
 
-    test('returns hasOutput:true when .md files exist', () => {
+    test('returns hasOutput:true but complete:false when only one .md file exists', () => {
       fileManager.createTask('task-20260610-001', 'a.md', 'b.md');
       const outputDir = path.join(tempDir, 'task-20260610-001', 'output');
       fs.writeFileSync(path.join(outputDir, 'report.md'), '# Report');
       
       const result = fileManager.checkOutput('task-20260610-001');
+      // 有产物但非必需的三件套之一
       expect(result.hasOutput).toBe(true);
+      expect(result.complete).toBe(false);
       expect(result.files).toContain('report.md');
+      // 三个必需文件都还缺
+      expect(result.missing).toHaveLength(3);
     });
 
-    test('returns hasOutput:false when output dir missing', () => {
+    test('returns complete:true when all three required files exist', () => {
+      fileManager.createTask('task-20260610-001', 'a.md', 'b.md');
+      const outputDir = path.join(tempDir, 'task-20260610-001', 'output');
+      // 三件套齐全：revised-faq.md / analysis-report.md / score-summary.json
+      fs.writeFileSync(path.join(outputDir, 'revised-faq.md'), '# Revised');
+      fs.writeFileSync(path.join(outputDir, 'analysis-report.md'), '# Report');
+      fs.writeFileSync(path.join(outputDir, 'score-summary.json'), '{}');
+      
+      const result = fileManager.checkOutput('task-20260610-001');
+      expect(result.hasOutput).toBe(true);
+      expect(result.complete).toBe(true);
+      expect(result.missing).toEqual([]);
+      expect(result.files).toEqual(expect.arrayContaining(['revised-faq.md', 'analysis-report.md', 'score-summary.json']));
+    });
+
+    test('returns hasOutput:false and complete:false when output dir missing', () => {
       const result = fileManager.checkOutput('task-20260610-999');
       expect(result.hasOutput).toBe(false);
+      expect(result.complete).toBe(false);
+      expect(result.missing).toEqual(['revised-faq.md', 'analysis-report.md', 'score-summary.json']);
     });
   });
 
@@ -456,15 +480,19 @@ describe('FileManager', () => {
   });
 
   describe('checkOutput() extended', () => {
-    test('ignores non-.md files in output directory', () => {
+    test('ignores binary/image files but counts .md and .json', () => {
       fileManager.createTask('task-20260610-001', 'a.md', 'b.md');
       const outputDir = path.join(tempDir, 'task-20260610-001', 'output');
+      // .json 现在算产物（score-summary.json 必需）；.png 仍被忽略
       fs.writeFileSync(path.join(outputDir, 'data.json'), '{}');
       fs.writeFileSync(path.join(outputDir, 'image.png'), 'img');
       
       const result = fileManager.checkOutput('task-20260610-001');
-      expect(result.hasOutput).toBe(false);
-      expect(result.files).toEqual([]);
+      // hasOutput=true 因为有 data.json；complete=false 因为不是必需的三件套全
+      expect(result.hasOutput).toBe(true);
+      expect(result.complete).toBe(false);
+      expect(result.files).toContain('data.json');
+      expect(result.files).not.toContain('image.png');
     });
 
     test('lists multiple .md files', () => {

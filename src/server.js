@@ -136,20 +136,24 @@ async function restoreQueue() {
       if (task.status === 'queued') {
         queuedTasks.push({ taskId: task.id, agentId: task.agentId });
       } else if (task.status === 'analyzing') {
-        // 检查是否已有输出：有则标记 completed，否则标记 failed（进程随重启丢失）
+        // 重启恢复：仅当三件套完整时才标 completed，否则标 failed
+        // 注意：checkOutput().complete 是严格判定（必需的三个文件都在），避免不完整产物被误判成功
         const output = fileManager.checkOutput(task.id);
-        if (output.hasOutput) {
+        if (output.complete) {
           fileManager.updateMeta(task.id, {
             status: 'completed',
             completedAt: new Date().toISOString()
           });
-          console.log(`[Server] 重启恢复: 任务 ${task.id} 已有输出，标记为 completed`);
+          console.log(`[Server] 重启恢复: 任务 ${task.id} 已有完整输出，标记为 completed`);
         } else {
+          const reason = output.hasOutput
+            ? `服务重启，agent 进程已终止，产物不完整（缺 ${output.missing.join(', ')}），请重新触发分析`
+            : '服务重启，agent 进程已终止，请重新触发分析';
           fileManager.updateMeta(task.id, {
             status: 'failed',
-            failReason: '服务重启，agent 进程已终止，请重新触发分析'
+            failReason: reason
           });
-          console.log(`[Server] 重启恢复: 任务 ${task.id} 无输出，标记为 failed`);
+          console.log(`[Server] 重启恢复: 任务 ${task.id} ${output.hasOutput ? '产物不完整' : '无输出'}，标记为 failed`);
         }
       }
     }
