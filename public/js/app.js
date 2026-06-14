@@ -440,17 +440,23 @@ document.addEventListener('alpine:init', () => {
             this.currentTask = data.task;
           }
           // 列表里这个 task 的关键字段就地更新（避免请求全列表）
-          const idx = this.tasks ? this.tasks.findIndex(t => t.taskId === taskId) : -1;
+          // 关键 bug 修复：list 中 task 的 ID 字段是 .id，不是 .taskId（meta.json 字段名是 id）
+          // 此前用 t.taskId 永远找不到，导致 list 永远显示旧的 analyzing 状态
+          const idx = this.tasks ? this.tasks.findIndex(t => t.id === taskId) : -1;
           if (idx >= 0) {
             this.tasks[idx] = Object.assign({}, this.tasks[idx], {
               status: data.task.status,
               failCategory: data.task.failCategory,
-              failReason: data.task.failReason
+              failReason: data.task.failReason,
+              completedAt: data.task.completedAt,
+              duration: data.task.duration
             });
           }
-          // 终态命中时停止轮询，避免长时间空跑
+          // 终态命中时停止轮询，避免长时间空跑；并主动刷一次列表避免就地更新仍漏字段
           if (data.task.status && data.task.status !== 'analyzing' && data.task.status !== 'queued') {
             this.stopPolling(taskId);
+            // 兜底：终态时刷一次列表，确保 UI 上无遗漏字段（如 imageCount/agentInfo 等）
+            try { await this.loadTasks(); } catch (_) { /* 列表刷新失败不阻塞 */ }
           }
         } catch (e) {
           console.error('轮询失败:', e);
