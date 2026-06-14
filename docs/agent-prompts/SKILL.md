@@ -155,7 +155,14 @@ version: 2.0
 - ✅ **允许**：网络读取 FAQ/原文中已存在的图片 URL（仅图片资源、仅 GET、不携带凭证）
 - ❌ **禁止**：访问非图片资源 / API / 网页 / 任何不在 FAQ 或原文中的 URL
 - ❌ **禁止**：把网络图片内容当作"事实证据"覆盖 original.md（视觉只能辅助）
-- 如果 FAQ 用 OSS URL 但 original.md 用本地路径 → 阶段四 revised-faq.md 中**仍需**替换为 `images/<本地名>`（图片可读≠路径正确）
+
+**评分原则（图片路径不扣分）**：
+- 图片**评分仅依据视觉内容**是否与 original.md 描述一致
+- **图片路径形式（OSS URL / 本地相对路径）不影响评分**：
+  - 内容匹配 → 该图无问题，不因路径形式降级
+  - 内容错位 / 张冠李戴 → 视觉对比降级 1 个等级
+- revised-faq.md **不强制**把 OSS URL 替换为本地路径（保留原 FAQ 引用方式即可）
+- analysis-report.md **不再**把"图片路径不是本地"列为问题
 
 ### 阶段四：输出生成（≤ 10% 时间预算）
 
@@ -166,7 +173,8 @@ version: 2.0
 格式契约：
 - 保留 FAQ 原结构，逐题修订
 - 每个修订点用 `> **修订**: ...` 标记
-- 图片路径修订：OSS URL → `images/<本地文件名>`
+- **不修改图片路径形式**：FAQ 中 OSS URL 保留 OSS URL，本地路径保留本地路径
+  （路径修订非本技能职责；如用户单独要求换本地路径，应作为独立任务处理）
 
 #### 4.2 `{task-dir}/output/analysis-report.md`
 
@@ -266,7 +274,7 @@ agent 在执行过程中，每完成 5 题就执行一次自检：
 - [ ] 三个输出文件全部生成？
 - [ ] 每个 1 分都有 §章节号 + 逐字引用？
 - [ ] score-summary.json 的 total_questions 与 per_question_scores.length 一致？
-- [ ] 修订版 revised-faq.md 中所有 OSS URL 都改为本地 images/？
+- [ ] 修订版 revised-faq.md 保留了 FAQ 原始图片路径形式（OSS URL 不强制改本地）？
 - [ ] 分析报告 ≤ 500 字？
 - [ ] 没有调用任何网络工具？
 - [ ] 没有引入 original.md 之外的信息？
