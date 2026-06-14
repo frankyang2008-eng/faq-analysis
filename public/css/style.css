@@ -1619,3 +1619,34 @@ select.input-field {
   border-radius: 8px;
   padding: 10px 14px;
 }
+
+/* ============================================
+   JSON Viewer (用于 score-summary.json 等结构化文件)
+   ============================================ */
+.json-viewer {
+  background: #1e1e2e;
+  color: #cdd6f4;
+  border-radius: 8px;
+  padding: 16px 18px;
+  font-family: 'SF Mono', 'JetBrains Mono', Menlo, Monaco, 'Courier New', monospace;
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-x: auto;
+  white-space: pre;
+  margin: 0;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+.json-viewer .json-key {
+  color: #89dceb;
+}
+.json-viewer .json-string {
+  color: #a6e3a1;
+}
+.json-viewer .json-num {
+  color: #fab387;
+}
+.json-viewer .json-bool {
+  color: #f38ba8;
+  font-weight: 600;
+}

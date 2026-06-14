@@ -931,6 +931,44 @@ document.addEventListener('alpine:init', () => {
       return content;
     },
 
+    // 智能渲染：根据文件名 / 内容类型选择 JSON 美化 或 Markdown 渲染
+    // JSON 文件用语法高亮的 <pre> 块呈现；Markdown 文件走 marked.parse
+    // filename 缺省时回退到 markdown 渲染（保留旧行为）
+    renderDocContent(content, filename) {
+      const isJson = (filename && /\.json$/i.test(filename))
+        || (typeof content === 'string'
+            && content.trim().length > 0
+            && (content.trim()[0] === '{' || content.trim()[0] === '['));
+      if (isJson) {
+        let pretty = content;
+        try {
+          // 已经是字符串的情况下，先 parse 再 stringify 以美化
+          pretty = JSON.stringify(JSON.parse(content), null, 2);
+        } catch (_e) {
+          // 解析失败保留原文（仍以 pre 显示等宽字体）
+        }
+        const escaped = String(pretty)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;');
+        // 简单 JSON 语法高亮（key / string / number / boolean / null）
+        const highlighted = escaped.replace(
+          /(&quot;[^&]*?&quot;)(\s*:)?|\b(true|false|null)\b|(-?\d+(?:\.\d+)?)/g,
+          (_m, str, colon, bool, num) => {
+            if (str) {
+              const cls = colon ? 'json-key' : 'json-string';
+              return '<span class="' + cls + '">' + str + '</span>' + (colon || '');
+            }
+            if (bool) return '<span class="json-bool">' + bool + '</span>';
+            if (num) return '<span class="json-num">' + num + '</span>';
+            return _m;
+          }
+        );
+        return '<pre class="json-viewer">' + highlighted + '</pre>';
+      }
+      return this.renderMarkdown(content);
+    },
+
     // 切换视图
     switchView(view) {
       this.currentView = view;

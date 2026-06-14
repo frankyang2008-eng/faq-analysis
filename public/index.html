@@ -517,7 +517,7 @@
                     <!-- Markdown 报告 -->
                     <div class="card-static">
                       <h3 class="card-header">分析报告</h3>
-                      <div class="markdown-body" x-html="renderMarkdown(outputContent)"></div>
+                      <div class="markdown-body" x-html="renderDocContent(outputContent, outputFiles[0])"></div>
                     </div>
                   </div>
                 </div>
@@ -732,7 +732,7 @@
             <div class="animate-spin rounded-full h-8 w-8 border-2 border-t-transparent" style="border-color: var(--apple-blue); border-top-color: transparent;"></div>
             <span class="ml-3 text-sm" style="color: var(--apple-text-secondary)">加载中...</span>
           </div>
-          <div x-show="!docViewerLoading" class="markdown-body" x-html="renderMarkdown(docViewerContent)"></div>
+          <div x-show="!docViewerLoading" class="markdown-body" x-html="renderDocContent(docViewerContent, docViewerTitle)"></div>
         </div>
       </div>
     </div>
