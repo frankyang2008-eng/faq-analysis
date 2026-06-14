@@ -577,7 +577,8 @@ document.addEventListener('alpine:init', () => {
       const files = event.target.files;
       if (type === 'original' && files[0]) {
         this.originalFile = files[0];
-        this.$nextTick(() => this.nextStep());
+        // 不再自动跳到下一步：用户可能还要选图片目录（可选），
+        // 让用户自行确认后点"下一步"按钮。
       } else if (type === 'faq' && files[0]) {
         this.faqFile = files[0];
       }
@@ -594,7 +595,7 @@ document.addEventListener('alpine:init', () => {
       const files = event.dataTransfer.files;
       if (type === 'original' && files[0]) {
         this.originalFile = files[0];
-        this.$nextTick(() => this.nextStep());
+        // 同 handleFileSelect：不自动 nextStep，让用户继续选图片目录或主动点"下一步"
       } else if (type === 'faq' && files[0]) {
         this.faqFile = files[0];
       }
