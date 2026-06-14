@@ -218,16 +218,46 @@ function saveAgents(agents) {
     seen.add(a.id);
   }
   if (dups.length > 0) {
-    throw new Error(`Agent id 重复: ${[...new Set(dups)].join(', ')}。同 id 不允许多条配置；请使用不同 id（如 faq-analysis-v2-doubao / faq-analysis-v2-minimax）`);
+    throw new Error(`Agent id 重复: ${[...new Set(dups)].join(', ')}。同 id 不允许多条配置`);
   }
   // default=true 至多一个（多个 default 时，让 getDefaultAgent 行为不可预期）
   const defaultCount = agents.filter(a => a.default === true).length;
   if (defaultCount > 1) {
     throw new Error(`只能设置一个默认 Agent，当前有 ${defaultCount} 个 default=true`);
   }
+  // R: 每个 agent.id 必须在 OpenClaw agents.list[] 中注册
+  // 否则 openclaw CLI 报 "Unknown agent id"，导致 sessions tail 等命令全部失败
+  const registered = _getRegisteredOpenClawAgentIds();
+  if (registered !== null) {
+    const unknown = agents.map(a => a.id).filter(id => !registered.includes(id));
+    if (unknown.length > 0) {
+      throw new Error(
+        `Agent id 必须在 OpenClaw agents.list[] 中注册。未注册 id: ${unknown.join(', ')}。` +
+        `已注册 id: ${registered.join(', ') || '(空)'}。` +
+        `若要新增 agent，需先在 openclaw.json 中注册同名 agent；FAQ-V2 不支持运行时为 OpenClaw 添加 agent。`
+      );
+    }
+  }
   const cfg = getConfig();
   cfg.agents = agents;
   _saveConfig(cfg);
+}
+
+/**
+ * 读取 OpenClaw agents.list[] 中已注册的 agent id 列表
+ * @returns {string[]|null} 注册的 id 列表；openclaw.json 不存在时返回 null（跳过校验）
+ */
+function _getRegisteredOpenClawAgentIds() {
+  try {
+    if (!fs.existsSync(OPENCLAW_JSON)) return null;
+    const raw = fs.readFileSync(OPENCLAW_JSON, 'utf8');
+    const data = JSON.parse(raw);
+    const list = data && data.agents && Array.isArray(data.agents.list) ? data.agents.list : [];
+    return list.map(a => a && a.id).filter(Boolean);
+  } catch (err) {
+    console.warn(`[configManager] 读取 openclaw.json 失败，跳过 agent id 注册校验: ${err.message}`);
+    return null;
+  }
 }
 
 /**
@@ -249,6 +279,15 @@ function addAgent(agent) {
   // 去重：如果已存在相同 id 则抛出错误
   if (agents.some(a => a.id === agent.id)) {
     throw new Error(`Agent id "${agent.id}" 已存在`);
+  }
+  // R: agent.id 必须在 OpenClaw agents.list[] 中注册
+  const registered = _getRegisteredOpenClawAgentIds();
+  if (registered !== null && !registered.includes(agent.id)) {
+    throw new Error(
+      `Agent id "${agent.id}" 未在 OpenClaw agents.list[] 中注册。` +
+      `已注册 id: ${registered.join(', ') || '(空)'}。` +
+      `若要新增 agent，需先在 openclaw.json 中注册同名 agent；FAQ-V2 不支持运行时为 OpenClaw 添加 agent。`
+    );
   }
   agents.push(agent);
   cfg.agents = agents;
