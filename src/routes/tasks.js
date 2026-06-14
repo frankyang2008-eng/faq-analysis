@@ -1,9 +1,15 @@
 const express = require('express');
+const path = require('path');
 const fileManager = require('../services/fileManager');
 const { validateTaskId } = require('../middleware/validate');
 const { openclawExec, nudgeAgent } = require('../services/openclawRunner');
+const trajectoryWatcher = require('../services/trajectoryWatcher');
 
 const router = express.Router();
+
+// trajectory 根目录（与 openclawRunner.TRAJECTORY_BASE_DIR 保持一致）
+const TRAJECTORY_BASE_DIR = process.env.OPENCLAW_AGENTS_DIR
+  || (process.env.HOME ? path.join(process.env.HOME, '.openclaw', 'agents') : '/home/node/.openclaw/agents');
 
 // GET /api/tasks - 获取所有任务（只读，不修改任何状态）
 // 任务状态的变更完全由用户决策（"放弃任务"按钮），系统不再自动检测完成或超时失败
@@ -299,6 +305,97 @@ router.post('/:taskId/abort', validateTaskId, (req, res) => {
   }
 });
 
+// GET /api/tasks/:taskId/stream - SSE 端点：实时推送 trajectory 事件
+router.get('/:taskId/stream', validateTaskId, (req, res) => {
+  // 鉴权后立即抹除 query 中的 apiKey，避免被下游 access log / 错误日志记录
+  if (req.query && req.query.apiKey) {
+    delete req.query.apiKey;
+  }
+  try {
+    const { taskId } = req.params;
+    const meta = fileManager.getMeta(taskId);
+    if (!meta) return res.status(404).json({ error: '任务不存在' });
+    if (!meta.sessionKey) {
+      return res.status(400).json({ error: '任务尚未触发分析（无 sessionKey）' });
+    }
+
+    // SSE 头部
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders && res.flushHeaders();
+
+    const sendEvent = (eventName, data) => {
+      try {
+        if (eventName) res.write(`event: ${eventName}\n`);
+        res.write(`data: ${JSON.stringify(data)}\n\n`);
+      } catch (_) { /* 连接已断开 */ }
+    };
+
+    // 初始事件：告知客户端连接成功
+    sendEvent('connected', { taskId, sessionKey: meta.sessionKey, status: meta.status });
+
+    // 反查 trajectory 路径并订阅
+    const sessionsDir = path.join(TRAJECTORY_BASE_DIR, meta.agentId || 'faq-analysis-v2', 'sessions');
+    const trajectoryPath = trajectoryWatcher.findTrajectoryBySessionKey(sessionsDir, meta.sessionKey);
+
+    let unsubscribe = null;
+    if (trajectoryPath && typeof trajectoryWatcher.subscribe === 'function') {
+      unsubscribe = trajectoryWatcher.subscribe(trajectoryPath, (event) => {
+        sendEvent('trajectory', event);
+      });
+    } else {
+      sendEvent('warning', { message: 'trajectory 文件尚未生成或不支持订阅' });
+    }
+
+    // 心跳保活：每 15 秒发送一次注释
+    const heartbeat = setInterval(() => {
+      try { res.write(': heartbeat\n\n'); } catch (_) { /* ignore */ }
+    }, 15000);
+
+    // 客户端断开清理
+    req.on('close', () => {
+      clearInterval(heartbeat);
+      if (typeof unsubscribe === 'function') {
+        try { unsubscribe(); } catch (_) { /* ignore */ }
+      }
+    });
+  } catch (err) {
+    console.error('SSE stream error:', err);
+    try { res.status(500).end(); } catch (_) { /* ignore */ }
+  }
+});
+
+// POST /api/tasks/:taskId/messages - 向运行中的 agent 会话发送消息
+router.post('/:taskId/messages', validateTaskId, async (req, res) => {
+  try {
+    const { taskId } = req.params;
+    const { message } = req.body || {};
+    const meta = fileManager.getMeta(taskId);
+    if (!meta) return res.status(404).json({ error: '任务不存在' });
+    if (meta.status !== 'analyzing') {
+      return res.status(400).json({ error: `任务当前状态为 ${meta.status}，仅 analyzing 状态可发送消息` });
+    }
+    if (!message || typeof message !== 'string' || message.trim() === '') {
+      return res.status(400).json({ error: '消息内容不能为空' });
+    }
+
+    // thinking 优先取任务 meta 中的实际配置，回退到 medium（与默认 agent 一致）
+    const thinking = meta.thinking || 'medium';
+    await nudgeAgent(
+      taskId,
+      { id: meta.agentId, model: meta.model, thinking },
+      message.trim(),
+      meta.sessionKey
+    );
+    res.json({ success: true, message: '消息已发送' });
+  } catch (err) {
+    console.error('Send message error:', err);
+    res.status(500).json({ success: false, error: 'Failed to send message: ' + err.message });
+  }
+});
+
 // GET /api/tasks/:taskId/trajectory - 返回会话事件流（需求 #1：会话可见性）
 // 让用户能查看 agent 的所有会话内容：思考过程、执行步骤、tool 调用、中间结果
 router.get('/:taskId/trajectory', validateTaskId, (req, res) => {
@@ -311,12 +408,9 @@ router.get('/:taskId/trajectory', validateTaskId, (req, res) => {
     }
 
     const fs = require('fs');
-    const path = require('path');
-    const trajectoryWatcher = require('../services/trajectoryWatcher');
 
     // 反查对应 trajectory 文件路径
-    const homeDir = process.env.HOME || '/home/node';
-    const sessionsDir = path.join(homeDir, '.openclaw', 'agents', meta.agentId || 'faq-analysis-v2', 'sessions');
+    const sessionsDir = path.join(TRAJECTORY_BASE_DIR, meta.agentId || 'faq-analysis-v2', 'sessions');
     const trajectoryPath = trajectoryWatcher.findTrajectoryBySessionKey(sessionsDir, meta.sessionKey);
 
     if (!trajectoryPath) {

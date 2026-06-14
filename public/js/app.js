@@ -14,26 +14,22 @@ document.addEventListener('alpine:init', () => {
     outputContent: '',
     outputFiles: [],
 
-    // Agent 信息弹窗状态
-    showAgentInfoModal: false,
-    agentInfo: null,
-    agentInfoLoading: false,
+    // ===== 实时会话（SSE 聊天）状态 =====
+    // chatMessages 单条结构: { role:'agent'|'user'|'system'|'tool', roleLabel, avatar, time, html, key }
+    chatMessages: [],
+    chatInput: '',
+    chatSending: false,
+    sseStatus: 'disconnected', // 'connecting'|'connected'|'disconnected'|'error'
+    _sseInstance: null,
+    _sseTaskId: null,
+    _seenEventKeys: null, // Set 去重 trajectory 事件
 
-    // 催促弹窗状态
-    showNudgeModal: false,
-    nudgeCandidates: [],
-    selectedNudgeIdx: null,
-    customNudgeMessage: '',
-    nudgeSending: false,
     docViewerOpen: false,
     docViewerTitle: '',
     docViewerContent: '',
     docViewerLoading: false,
     selectedTaskId: null,
     detailTab: 'result',
-    sessionEvents: [],
-    sessionLoading: false,
-    sessionMessage: '',
     taskListCollapsed: false,
     loading: false,
 
@@ -476,10 +472,13 @@ document.addEventListener('alpine:init', () => {
 
     // 选中任务并加载详情
     async selectTask(taskId) {
+      // 切换任务时关闭旧的 SSE 流，避免串流
+      this.closeSse();
+
       this.selectedTaskId = taskId;
       this.detailTab = 'result';
-      this.sessionEvents = [];
-      this.sessionMessage = '';
+      this.chatMessages = [];
+      this._seenEventKeys = new Set();
 
       try {
         const res = await this.apiFetch('/api/tasks/' + taskId);
@@ -503,22 +502,315 @@ document.addEventListener('alpine:init', () => {
       }
     },
 
-    // 获取会话内容
-    async fetchSession(taskId) {
-      this.sessionLoading = true;
-      this.sessionMessage = '';
+    // 切换到实时会话 Tab：开启 SSE
+    switchToSessionTab() {
+      this.detailTab = 'session';
+      if (this.currentTask) {
+        this.openSse(this.currentTask.id);
+      }
+    },
+
+    // ============ SSE 实时会话核心 ============
+
+    // 打开 SSE 连接（同 taskId 已连接则跳过）
+    openSse(taskId) {
+      if (!taskId) return;
+      if (this._sseInstance && this._sseTaskId === taskId) return;
+      this.closeSse();
+
+      this._sseTaskId = taskId;
+      this.sseStatus = 'connecting';
+
+      // EventSource 不支持自定义 header；后端为同源访问，
+      // 浏览器若已通过 cookie/X-API-Key 鉴权，可在 URL query 上带 apiKey 兜底
+      const url = `/api/tasks/${taskId}/stream` + (this.apiKey ? `?apiKey=${encodeURIComponent(this.apiKey)}` : '');
+      let es;
       try {
-        const res = await this.apiFetch('/api/tasks/' + taskId + '/session');
+        es = new EventSource(url);
+      } catch (e) {
+        this.sseStatus = 'error';
+        return;
+      }
+      this._sseInstance = es;
+
+      es.addEventListener('connected', () => {
+        this.sseStatus = 'connected';
+      });
+
+      es.addEventListener('trajectory', (e) => {
+        try {
+          const evt = JSON.parse(e.data);
+          this.handleTrajectoryEvent(evt);
+        } catch (_) { /* 容错 */ }
+      });
+
+      es.addEventListener('warning', (e) => {
+        try {
+          const w = JSON.parse(e.data);
+          this.appendChatMessage({
+            role: 'system',
+            roleLabel: '系统',
+            avatar: 'i',
+            html: this.escapeHtml(w.message || '提示'),
+            key: 'warn-' + Date.now()
+          });
+        } catch (_) { /* ignore */ }
+      });
+
+      es.onerror = () => {
+        // 浏览器会自动重连；此处仅更新视觉状态
+        this.sseStatus = 'error';
+      };
+    },
+
+    // 关闭 SSE 连接
+    closeSse() {
+      if (this._sseInstance) {
+        try { this._sseInstance.close(); } catch (_) {}
+        this._sseInstance = null;
+      }
+      this._sseTaskId = null;
+      this.sseStatus = 'disconnected';
+    },
+
+    sseStatusText() {
+      switch (this.sseStatus) {
+        case 'connecting': return '连接中...';
+        case 'connected':  return '实时同步中';
+        case 'error':      return '连接异常，正在重试';
+        default:           return '未连接';
+      }
+    },
+
+    // 把 trajectory 事件映射到聊天消息
+    // 关键映射策略：
+    //   - message 事件 → 按 role 直接展示（user / assistant / tool）
+    //   - model.completed.assistantTexts → assistant 消息（兼容老 schema）
+    //   - prompt.submitted.userMessage  → user 消息
+    //   - session/session.started/.ended/model_change/thinking_level_change → system
+    //   - 其他类型默默忽略，避免噪声
+    handleTrajectoryEvent(evt) {
+      if (!evt || !evt.type) return;
+      // 事件去重（trajectory 在 watcher 重启或多 attempt 时可能重发）
+      const key = this.computeEventKey(evt);
+      if (this._seenEventKeys && this._seenEventKeys.has(key)) return;
+      if (this._seenEventKeys) this._seenEventKeys.add(key);
+
+      const ts = evt.ts || evt.timestamp || (evt.message && evt.message.timestamp);
+      const time = ts ? this.formatTime(ts) : '';
+
+      // ---- v3 message 事件：role/content ----
+      if (evt.type === 'message' && evt.message) {
+        const role = evt.message.role || 'assistant';
+        const html = this.flattenContentToHtml(evt.message.content);
+        if (!html) return;
+        this.appendChatMessage({
+          role: role === 'user' ? 'user' : (role === 'tool' ? 'tool' : 'agent'),
+          roleLabel: role === 'user' ? '我' : (role === 'tool' ? '工具' : 'Agent'),
+          avatar: role === 'user' ? '我' : (role === 'tool' ? 'T' : 'A'),
+          time, html, key
+        });
+        return;
+      }
+
+      // ---- 老 schema：prompt.submitted ----
+      if (evt.type === 'prompt.submitted') {
+        const txt = (evt.data && evt.data.userMessage) || '';
+        if (!txt) return;
+        this.appendChatMessage({
+          role: 'user', roleLabel: '我', avatar: '我', time,
+          html: this.escapeHtml(txt), key
+        });
+        return;
+      }
+
+      // ---- 老 schema：model.completed.assistantTexts ----
+      if (evt.type === 'model.completed') {
+        const txts = (evt.data && evt.data.assistantTexts) || [];
+        if (txts.length === 0) return;
+        for (const t of txts) {
+          if (!t) continue;
+          this.appendChatMessage({
+            role: 'agent', roleLabel: 'Agent', avatar: 'A', time,
+            html: this.escapeHtml(t), key: key + ':' + this.chatMessages.length
+          });
+        }
+        return;
+      }
+
+      // ---- 系统事件（轻量提示）----
+      if (evt.type === 'session' || evt.type === 'session.started') {
+        this.appendChatMessage({
+          role: 'system', roleLabel: '会话', avatar: 'S', time,
+          html: '会话开始', key
+        });
+        return;
+      }
+      if (evt.type === 'session.ended') {
+        const status = (evt.data && evt.data.status) || 'ended';
+        this.appendChatMessage({
+          role: 'system', roleLabel: '会话', avatar: 'S', time,
+          html: '会话结束（' + this.escapeHtml(status) + '）', key
+        });
+        return;
+      }
+      if (evt.type === 'model_change') {
+        this.appendChatMessage({
+          role: 'system', roleLabel: '模型', avatar: 'M', time,
+          html: '模型切换：' + this.escapeHtml((evt.provider || '') + '/' + (evt.modelId || '?')),
+          key
+        });
+        return;
+      }
+      // 其他事件不展示，避免噪声
+    },
+
+    // 生成事件去重 key（优先 v3 字段，回退到老字段）
+    computeEventKey(evt) {
+      // v3: messageId / id；老 schema: seq+sourceSeq+ts
+      if (evt.id) return 'id:' + evt.id;
+      if (evt.message && evt.message.id) return 'mid:' + evt.message.id;
+      if (evt.seq != null) return 'seq:' + evt.seq + ':' + (evt.sourceSeq || 0) + ':' + (evt.ts || '');
+      // 兜底：type + ts
+      return (evt.type || '') + ':' + (evt.ts || evt.timestamp || Math.random());
+    },
+
+    appendChatMessage(msg) {
+      this.chatMessages.push(msg);
+      // 自动滚动到底部
+      this.$nextTick(() => {
+        const box = this.$refs.chatMessages;
+        if (box) box.scrollTop = box.scrollHeight;
+      });
+    },
+
+    // 把 v3 message.content（数组或字符串）压平为 HTML 片段
+    flattenContentToHtml(content) {
+      if (!content) return '';
+      if (typeof content === 'string') return this.escapeHtml(content);
+      if (!Array.isArray(content)) return this.escapeHtml(JSON.stringify(content).slice(0, 500));
+      const parts = [];
+      for (const c of content) {
+        if (!c || typeof c !== 'object') continue;
+        if (c.type === 'text' && c.text) {
+          parts.push(this.escapeHtml(c.text));
+        } else if (c.type === 'thinking' && c.thinking) {
+          parts.push('<div class="chat-thinking">💭 ' + this.escapeHtml(c.thinking) + '</div>');
+        } else if (c.type === 'toolCall') {
+          const tn = c.toolName || c.name || 'tool';
+          const args = c.input ? this.escapeHtml(JSON.stringify(c.input).slice(0, 300)) : '';
+          parts.push('<div class="chat-tool">🔧 <code>' + this.escapeHtml(tn) + '</code>(' + args + ')</div>');
+        } else if (c.type === 'toolResult') {
+          const r = (c.content || c.text || '').toString().slice(0, 600);
+          parts.push('<div class="chat-tool-result">✅ <pre>' + this.escapeHtml(r) + '</pre></div>');
+        } else if (c.text) {
+          parts.push(this.escapeHtml(c.text));
+        }
+      }
+      return parts.join('');
+    },
+
+    escapeHtml(s) {
+      if (s == null) return '';
+      return String(s)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+    },
+
+    formatTime(ts) {
+      try {
+        const d = typeof ts === 'number' ? new Date(ts) : new Date(ts);
+        if (isNaN(d.getTime())) return '';
+        return d.toLocaleTimeString('zh-CN', { hour12: false });
+      } catch (_) { return ''; }
+    },
+
+    canSendMessage() {
+      return !!(this.currentTask && this.currentTask.status === 'analyzing');
+    },
+
+    // 输入框回车：Shift+Enter 换行，单 Enter 发送
+    onChatEnter(event) {
+      if (event && event.shiftKey) {
+        // 手动插入换行（因为 .prevent 已经阻止默认行为）
+        const ta = this.$refs.chatInputArea;
+        if (ta) {
+          const start = ta.selectionStart;
+          const end = ta.selectionEnd;
+          const v = this.chatInput;
+          this.chatInput = v.slice(0, start) + '\n' + v.slice(end);
+          this.$nextTick(() => { ta.selectionStart = ta.selectionEnd = start + 1; });
+        }
+        return;
+      }
+      this.sendChatMessage();
+    },
+
+    // 用户发送消息：写入聊天流（乐观渲染）+ POST /messages
+    async sendChatMessage() {
+      if (!this.canSendMessage()) return;
+      const text = (this.chatInput || '').trim();
+      if (!text) return;
+      if (!this.currentTask) return;
+
+      // 乐观渲染：立刻把用户消息写入聊天窗
+      this.appendChatMessage({
+        role: 'user', roleLabel: '我', avatar: '我',
+        time: this.formatTime(Date.now()),
+        html: this.escapeHtml(text),
+        key: 'local:' + Date.now()
+      });
+      const taskId = this.currentTask.id;
+      this.chatInput = '';
+      this.chatSending = true;
+      try {
+        const res = await this.apiFetch(`/api/tasks/${taskId}/messages`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ message: text })
+        });
         const data = await res.json();
-        if (data.events && data.events.length > 0) {
-          this.sessionEvents = data.events;
-        } else {
-          this.sessionMessage = data.message || '暂无会话记录（可能是旧任务）';
+        if (!data.success) {
+          this.appendChatMessage({
+            role: 'system', roleLabel: '系统', avatar: '!',
+            time: this.formatTime(Date.now()),
+            html: '发送失败：' + this.escapeHtml(data.error || '未知错误'),
+            key: 'err:' + Date.now()
+          });
         }
       } catch (e) {
-        this.sessionMessage = '获取失败: ' + e.message;
+        this.appendChatMessage({
+          role: 'system', roleLabel: '系统', avatar: '!',
+          time: this.formatTime(Date.now()),
+          html: '发送失败：' + this.escapeHtml(e.message),
+          key: 'err:' + Date.now()
+        });
       } finally {
-        this.sessionLoading = false;
+        this.chatSending = false;
+      }
+    },
+
+    // 放弃任务：标记为 aborted
+    async abortTask() {
+      if (!this.currentTask) return;
+      if (!confirm('确定要放弃此任务吗？将向 OpenClaw 子进程发送 SIGTERM 终止。')) return;
+      try {
+        const res = await this.apiFetch(`/api/tasks/${this.currentTask.id}/abort`, { method: 'POST' });
+        const data = await res.json();
+        if (data.success) {
+          const detail = data.childKilled
+            ? '任务已放弃（子进程已终止）'
+            : `任务已放弃（${data.detail || '子进程未运行'}）`;
+          this._showToast(detail, 'success');
+          this.closeSse();
+          await this.loadTasks();
+          await this.selectTask(this.currentTask.id);
+        } else {
+          this._showToast('放弃失败: ' + (data.error || '未知错误'), 'error');
+        }
+      } catch (e) {
+        this._showToast('放弃失败: ' + e.message, 'error');
       }
     },
 
@@ -720,59 +1012,13 @@ document.addEventListener('alpine:init', () => {
       return `${s}秒`;
     },
 
-    // ===== 实时会话：手动控制 Agent =====
+    // ===== 实时会话相关方法已迁移到 SSE 章节（见 switchToSessionTab/openSse 等） =====
+    // 历史遗留的"获取 Agent 信息""催促 Agent"功能已下线：
+    //   - fetchAgentInfo / continueTask: 不再需要，状态条直接显示在聊天界面
+    //   - openNudgeDialog / sendNudge: 由通用消息输入框替代
+    //   - 旧版 fetchSession: 由 SSE 实时流替代
 
-    // 获取 Agent 工作状态信息
-    async fetchAgentInfo() {
-      if (!this.currentTask) return;
-      this.agentInfoLoading = true;
-      try {
-        const res = await this.apiFetch(`/api/tasks/${this.currentTask.id}/agent-info`);
-        const data = await res.json();
-        if (data.success) {
-          this.agentInfo = data.agentInfo;
-          this.showAgentInfoModal = true;
-        } else {
-          this._showToast('获取 Agent 信息失败: ' + (data.error || '未知错误'), 'error');
-        }
-      } catch (e) {
-        this._showToast('获取失败: ' + e.message, 'error');
-      } finally {
-        this.agentInfoLoading = false;
-      }
-    },
-
-    // 继续运行：仅关闭弹窗，不做任何后端操作
-    continueTask() {
-      this.showAgentInfoModal = false;
-    },
-
-    // 放弃任务：标记为 aborted
-    async abortTask() {
-      if (!this.currentTask) return;
-      if (!confirm('确定要放弃此任务吗？将向 OpenClaw 子进程发送 SIGTERM 终止。')) return;
-      try {
-        const res = await this.apiFetch(`/api/tasks/${this.currentTask.id}/abort`, { method: 'POST' });
-        const data = await res.json();
-        if (data.success) {
-          // 升级提示：明确告诉用户子进程是否真的被杀
-          const detail = data.childKilled
-            ? '任务已放弃（子进程已终止）'
-            : `任务已放弃（${data.detail || '子进程未运行'}）`;
-          this._showToast(detail, 'success');
-          this.showAgentInfoModal = false;
-          await this.loadTasks();
-          await this.selectTask(this.currentTask.id);
-        } else {
-          this._showToast('放弃失败: ' + (data.error || '未知错误'), 'error');
-        }
-      } catch (e) {
-        this._showToast('放弃失败: ' + e.message, 'error');
-      }
-    },
-
-    // 加载 trajectory 事件流（需求 #1：会话可见性）
-    // 让用户能查看 agent 的所有会话内容：思考过程、tool 调用、中间结果
+    // 加载 trajectory 事件流（保留：仅供历史回放查看，非实时）
     trajectoryEvents: [],
     trajectoryLoading: false,
     trajectoryFull: false,
@@ -895,69 +1141,6 @@ document.addEventListener('alpine:init', () => {
         return `${head}  ${summary}`;
       } catch (e) {
         return head;
-      }
-    },
-
-    // 打开催促弹窗：生成 3 条候选催促信息
-    openNudgeDialog() {
-      if (!this.currentTask) return;
-      // 智能生成 3 条候选（符合严谨/简洁/目标感，≤ 20 字）
-      this.nudgeCandidates = [
-        '请尽快完成分析并写入文件。',
-        '请立即输出最终报告文件。',
-        '请基于已有结果完成写入。'
-      ];
-      this.selectedNudgeIdx = 0;
-      this.customNudgeMessage = '';
-      this.showNudgeModal = true;
-    },
-
-    closeNudgeDialog() {
-      this.showNudgeModal = false;
-      this.nudgeCandidates = [];
-      this.selectedNudgeIdx = null;
-      this.customNudgeMessage = '';
-    },
-
-    selectNudgeCandidate(idx) {
-      this.selectedNudgeIdx = idx;
-      // 选择候选时清空自定义（互斥）
-      this.customNudgeMessage = '';
-    },
-
-    async sendNudge() {
-      if (!this.currentTask) return;
-      // 优先级：自定义 > 选中候选
-      let message = this.customNudgeMessage.trim();
-      if (!message && this.selectedNudgeIdx != null) {
-        message = this.nudgeCandidates[this.selectedNudgeIdx];
-      }
-      if (!message) {
-        this._showToast('请选择或输入催促信息', 'error');
-        return;
-      }
-      // 长度保护：不超过 50 字
-      if (message.length > 50) {
-        message = message.slice(0, 50);
-      }
-      this.nudgeSending = true;
-      try {
-        const res = await this.apiFetch(`/api/tasks/${this.currentTask.id}/nudge`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ message })
-        });
-        const data = await res.json();
-        if (data.success) {
-          this._showToast('催促消息已发送', 'success');
-          this.closeNudgeDialog();
-        } else {
-          this._showToast('发送失败: ' + (data.error || '未知错误'), 'error');
-        }
-      } catch (e) {
-        this._showToast('发送失败: ' + e.message, 'error');
-      } finally {
-        this.nudgeSending = false;
       }
     },
 

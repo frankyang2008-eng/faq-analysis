@@ -359,12 +359,63 @@ function summarizeFile(trajectoryPath) {
   };
 }
 
+// ===========================================================================
+// 共享 watcher 池：让多路 SSE 客户端复用同一个 trajectory 文件 watcher
+// 避免每个 SSE 连接都新建一个 watcher，重复 fs.statSync 与解析
+// ===========================================================================
+const _sharedWatchers = new Map(); // trajectoryPath → { handle, refCount, listeners:Set<fn> }
+
+/**
+ * 订阅指定 trajectory 文件的事件流（含历史回放）
+ * 多路订阅共享同一个底层 watcher
+ *
+ * @param {string} trajectoryPath - 完整 trajectory.jsonl 路径
+ * @param {Function} onEvent - 事件回调，签名 (parsedEvent) => void
+ * @returns {Function} unsubscribe - 取消订阅函数
+ */
+function subscribe(trajectoryPath, onEvent) {
+  if (!trajectoryPath || typeof onEvent !== 'function') {
+    return () => {};
+  }
+  let entry = _sharedWatchers.get(trajectoryPath);
+  if (!entry) {
+    // 首个订阅者：创建底层 watcher
+    const handle = watch({ trajectoryPath, taskId: '' });
+    entry = { handle, refCount: 0, listeners: new Set() };
+    handle.on('event', (evt) => {
+      // 广播给所有当前订阅者
+      for (const fn of entry.listeners) {
+        try { fn(evt); } catch (_) { /* 单个监听器失败不影响其他 */ }
+      }
+    });
+    handle.on('close', () => {
+      _sharedWatchers.delete(trajectoryPath);
+    });
+    _sharedWatchers.set(trajectoryPath, entry);
+  }
+
+  entry.listeners.add(onEvent);
+  entry.refCount += 1;
+
+  return function unsubscribe() {
+    if (!entry) return;
+    entry.listeners.delete(onEvent);
+    entry.refCount -= 1;
+    if (entry.refCount <= 0) {
+      try { entry.handle.close && entry.handle.close('no-subscriber'); } catch (_) {}
+      _sharedWatchers.delete(trajectoryPath);
+      entry = null;
+    }
+  };
+}
+
 module.exports = {
   watch,
   summarizeFile,
   classifyTerminal,
   extractLastStopReason,
   findTrajectoryBySessionKey,
+  subscribe,
   // 暴露给测试
-  _internal: { safeParseLine }
+  _internal: { safeParseLine, _sharedWatchers }
 };
