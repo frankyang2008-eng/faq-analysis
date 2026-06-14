@@ -94,6 +94,35 @@ else
 fi
 
 # ============================================
+# 2.4.1 检测并修复 agents/*/agent/skills/ 下指向 /root 的死 symlink
+# 背景：宿主机上以容器路径风格创建 SKILL.md 链接时，常错误指向 /root/.openclaw/...
+#       该路径在容器内不存在 / 不可访问（容器 /root 是 root:root drwx------）
+#       agent 跑到 read tool 解析这条死链时直接 EACCES，整个任务失败
+# 修复：扫描所有 agents 目录，把指向 /root/.openclaw 的链接改写为 /home/node/.openclaw
+# ============================================
+log "检测 agent skills 中指向 /root 的死 symlink..."
+DEAD_LINKS_FOUND=0
+DEAD_LINKS_FIXED=0
+for link in $(find "/home/node/.openclaw/agents" -type l 2>/dev/null); do
+    target=$(readlink "$link" 2>/dev/null)
+    case "$target" in
+        /root/.openclaw/*)
+            DEAD_LINKS_FOUND=$((DEAD_LINKS_FOUND + 1))
+            new_target=$(echo "$target" | sed 's|^/root/.openclaw|/home/node/.openclaw|')
+            if [ -e "$new_target" ]; then
+                rm -f "$link" && ln -s "$new_target" "$link" && DEAD_LINKS_FIXED=$((DEAD_LINKS_FIXED + 1))
+                log "  已修复: $link  →  $new_target"
+            else
+                log "  WARN 死链但新目标也不存在，已跳过: $link  →  $target （新目标 $new_target 不存在）"
+            fi
+            ;;
+    esac
+done
+if [ "$DEAD_LINKS_FOUND" -gt 0 ]; then
+    log "agent skills 死链检测：发现 $DEAD_LINKS_FOUND 条 → 修复 $DEAD_LINKS_FIXED 条"
+fi
+
+# ============================================
 # 2.5 确保 gateway.controlUi.allowedOrigins 包含 SSH 隧道访问场景
 # 解决：浏览器通过 SSH 隧道访问 http://127.0.0.1:38789 时
 #       OpenClaw Gateway 拒绝 WebSocket 握手 (origin-mismatch / code 4008)
