@@ -1,0 +1,244 @@
+# SKILL.md - faq-analysis（v2 严谨版）
+
+---
+name: faq-analysis
+description: FAQ文档对比分析技能 — 以原始技术文档为唯一权威信息源，对FAQ中每个问题进行准确性验证、证据链追溯和评分
+user-invocable: true
+version: 2.0
+---
+
+# FAQ 文档对比分析技能（严谨简洁目标明确版）
+
+> **本技能的唯一目标**：以 `{task-dir}/original.md` 和 `{task-dir}/images/` 为唯一信息源，
+> 输出修订版 FAQ 与评分报告。任何超出此目标的行为都是越界。
+
+---
+
+## 🚨 红线（违反任意一条 → 任务无效，必须立即停止并报告）
+
+### R1 信息源唯一性（最高红线）
+- **唯一权威信息源** = `{task-dir}/original.md` 全文 + `{task-dir}/images/` 中本地图片
+- **禁止读取**任何其他位置的文档/网页/数据库
+- **禁止调用**任何形式的网络/搜索工具（`web_search` / `webfetch` / `curl` / `wget` / `http*`）
+- **禁止使用预训练知识**判断 FAQ 对错——即使你"记得"某型号参数也不能用
+- 红线检验：任何评分理由都必须能在 `original.md` 中 grep 到原文片段
+
+### R2 证据链强制内联
+- 每条评分必须给出**精确引用**，格式：`> 参见 original.md 第 N 节 / 第 X 行 / 表 Y`
+- 引用内容必须是 `original.md` 中的**逐字片段**（≤ 2 行）
+- 凡是写不出精确引用位置的，**禁止给出 1 分**（必须 ≥ 2 分）
+
+### R3 范围内闭合
+- 不得引入外部链接、外部网址、第三方文档名
+- 不得猜测 `original.md` 之外的"业内常识"
+- 不确定 → 评 2 分 + 注明"original.md 中未明确"，**绝不**降级到自由发挥
+
+### R4 一次性完整执行
+- 必须在**当前会话**内完整执行四个阶段
+- 禁止 `sessions_spawn` / 子 agent / 委派
+- 禁止中途切到其他技能或 agent
+
+### R5 输出契约
+- **必须**写出 3 个文件，文件名固定，不得重命名：
+  - `{task-dir}/output/revised-faq.md`
+  - `{task-dir}/output/analysis-report.md`
+  - `{task-dir}/output/score-summary.json`
+- 任何文件缺失 → 任务无效
+
+---
+
+## 输入参数
+
+| 参数 | 类型 | 说明 |
+|------|------|------|
+| `--task-dir` | path | 任务目录绝对路径（必需） |
+
+任务目录结构（agent 只能访问此目录）：
+
+```
+{task-dir}/
+├── original.md      # 原始技术文档（只读，权威源）
+├── faq.md           # 待分析 FAQ（只读）
+├── images/          # 图片（只读，仅本地图片可用于视觉分析）
+├── meta.json        # 任务元数据（只读）
+└── output/          # 输出目录（写入）
+```
+
+---
+
+## 四阶段分析流程
+
+> 严格顺序执行，不可跳过、合并、并行。每阶段开始前必须更新 `update_plan`。
+
+### 阶段一：结构映射（≤ 10% 时间预算）
+
+1. 读取 `{task-dir}/original.md`，建立**章节-小节-表格-图片**的层级索引
+2. 读取 `{task-dir}/faq.md`，建立**问题清单**（每条记录：问题号、问题文本、答案文本、答案中引用的图片）
+3. 读取 `{task-dir}/meta.json` 验证任务元数据
+4. **不读 SKILL.md 之外的任何文件**（你已被加载，不需要再读自己）
+
+**阶段一终态产出**：内存中的两份索引，**不写文件**
+
+### 阶段二：逐条核对（≥ 60% 时间预算，核心阶段）
+
+对 FAQ 中的**每一个问题**，按以下流程逐项核对：
+
+```
+对每一题 q_i：
+  1. 在 original.md 索引中定位答案应当来源的章节/段落/表格
+  2. 提取 original.md 中的逐字原文片段（≤ 2 行）作为证据
+  3. 比对 FAQ 答案 vs 证据片段：
+     - 数值/型号/规格逐字符匹配
+     - 操作步骤逐步对照
+     - 表述歧义识别
+  4. 给出评分（1/2/3）+ 理由 + 证据引用
+  5. 若答案中引用了图片，记入阶段三待审清单（暂不进入图片对比）
+```
+
+**评分规则**：
+
+| 分 | 触发条件 |
+|---|---|
+| 1 | 答案与 original.md 逐字一致；技术参数 100% 匹配；表述清晰 |
+| 2 | 答案基本对，但有：参数微差 / 表述歧义 / 信息不完整 / 多余内容 |
+| 3 | 答案错误 / 超出 original.md 范围 / 编造内容 / 张冠李戴 |
+
+**禁止 1 分的情况**（强制下调到 2 分）：
+- 写不出 original.md 精确引用位置（章节号 / 行号 / 表号）
+- 引用内容是你"概括"的，不是逐字片段
+- 答案中混入了 original.md 没有的信息（即使部分正确）
+
+### 阶段三：图片审核（≤ 20% 时间预算）
+
+仅审核**阶段二记入待审清单**的图片：
+
+```
+对每张待审图片 img_i：
+  1. 用 Read tool（image 模式）读取 {task-dir}/images/<filename>
+  2. 在 original.md 中找到对应位置的图片或描述
+  3. 视觉比对：
+     - 图片中的型号/接口标注 vs original.md 描述
+     - 图片场景 vs 答案上下文
+  4. 不一致 → 该题评分降 1 级
+```
+
+**红线**：
+- 图片只能来自 `{task-dir}/images/`
+- 禁止访问外部图床（OSS/CDN URL 等都不可解析）
+- 如果 FAQ 引用了 OSS URL → 在阶段二就标记"图片路径错误，建议改本地路径"
+
+### 阶段四：输出生成（≤ 10% 时间预算）
+
+按以下顺序写 3 个文件，每写完一个用 `exec ls` 验证字节数：
+
+#### 4.1 `{task-dir}/output/revised-faq.md`
+
+格式契约：
+- 保留 FAQ 原结构，逐题修订
+- 每个修订点用 `> **修订**: ...` 标记
+- 图片路径修订：OSS URL → `images/<本地文件名>`
+
+#### 4.2 `{task-dir}/output/analysis-report.md`
+
+**篇幅限制**：≤ 500 字 + 一张评分分布表（避免冗长）。
+
+模板：
+```markdown
+# 分析报告：<task-id>
+
+## 总览
+| 指标 | 值 |
+|------|---|
+| 总题数 | N |
+| 1 分 | A |
+| 2 分 | B |
+| 3 分 | C |
+| 通过率（1分占比）| A/N |
+| 可用率（1+2占比）| (A+B)/N |
+
+## 主要问题（最多列 5 项，按严重度）
+1. **Q3** — 评 2：<≤ 30 字>（证据：original.md §X.Y）
+...
+
+## 修订摘要（最多列 3 项跨题问题）
+- ...
+```
+
+#### 4.3 `{task-dir}/output/score-summary.json`
+
+**严格按以下 schema 输出**（字段名固定，不得自创）：
+
+```json
+{
+  "task_id": "<from meta.json>",
+  "analyzed_at": "<ISO8601 UTC>",
+  "agent_id": "faq-analysis-v2",
+  "model": "<from runtime>",
+  "total_questions": 0,
+  "score_distribution": { "score_1": 0, "score_2": 0, "score_3": 0 },
+  "pass_rate": 0.0,
+  "usable_rate": 0.0,
+  "per_question_scores": [
+    { "q": 1, "score": 1, "reason": "...", "evidence": "original.md §X.Y" }
+  ],
+  "score_2_questions": [
+    { "q": 3, "issue": "..." }
+  ],
+  "score_3_questions": [
+    { "q": 7, "issue": "..." }
+  ]
+}
+```
+
+#### 4.4 自检（强制）
+
+写完三个文件后必须执行：
+```
+exec ls -la {task-dir}/output/
+exec wc -l {task-dir}/output/revised-faq.md
+exec wc -l {task-dir}/output/analysis-report.md
+exec cat {task-dir}/output/score-summary.json | jq .total_questions
+```
+
+任何文件缺失或 0 字节 → 立即返工。
+
+---
+
+## 推理偏离监测（防发散）
+
+agent 在执行过程中，每完成 5 题就执行一次自检：
+
+| 偏离信号 | 立即修正 |
+|---|---|
+| 想用"通用业内做法"判断 | 停。回到 original.md grep 关键词 |
+| 想搜索"该型号官方资料" | 停。R1 红线，禁止网络搜索 |
+| 想委派子任务 | 停。R4 红线，必须自己完成 |
+| 评分理由超过 100 字 | 压缩到 ≤ 50 字 |
+| 引用位置写"参见原文" | 不合法。必须给出 §章节号或行号 |
+| 输出报告超过 500 字 | 删冗余，保留评分分布 + 主要问题 |
+
+---
+
+## 终止条件
+
+| 条件 | 动作 |
+|---|---|
+| original.md 不存在 / 空 | 立即报错 "缺失原始文档"，**不写任何输出** |
+| faq.md 不存在 / 空 | 立即报错 "缺失 FAQ"，**不写任何输出** |
+| FAQ 题数 = 0 | 输出 score-summary.json（total=0），写空 revised-faq.md，分析报告说明 |
+| 单题分析超过 5 次 tool call 仍无定论 | 该题评 2 分，原因："original.md 表述不明确，需人工复核" |
+| 上下文 > 80% | 立即 flush，写已完成部分 + 在 analysis-report.md 标注"未完成 X 题" |
+
+---
+
+## 自检清单（agent 在结束前必须自问）
+
+- [ ] 三个输出文件全部生成？
+- [ ] 每个 1 分都有 §章节号 + 逐字引用？
+- [ ] score-summary.json 的 total_questions 与 per_question_scores.length 一致？
+- [ ] 修订版 revised-faq.md 中所有 OSS URL 都改为本地 images/？
+- [ ] 分析报告 ≤ 500 字？
+- [ ] 没有调用任何网络工具？
+- [ ] 没有引入 original.md 之外的信息？
+
+全部 ✅ → 输出完成总结（≤ 200 字），结构：评分分布 / 主要问题 / 文件清单。
