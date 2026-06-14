@@ -17,10 +17,56 @@ class FileManager {
 
   generateTaskId() {
     const date = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+    // 修复严重 bug：用 existing.length + 1 会在任务被删除后造成 ID 复用，
+    // 新任务覆盖既有成功任务的 meta/产物（用户感知是"删了 abort 任务把成功的也删了"）
+    // 正确做法：取当前已存在的最大序号 + 1，确保 ID 单调递增不复用
     const existing = fs.readdirSync(this.dataDir)
-      .filter(d => d.startsWith(`task-${date}`));
-    const seq = String(existing.length + 1).padStart(3, '0');
-    return `task-${date}-${seq}`;
+      .filter(d => d.startsWith(`task-${date}-`));
+    let maxSeq = 0;
+    for (const dir of existing) {
+      const m = dir.match(/^task-\d{8}-(\d{3})$/);
+      if (m) {
+        const n = parseInt(m[1], 10);
+        if (n > maxSeq) maxSeq = n;
+      }
+    }
+    // 额外防御：扫描已使用过但被删除的 .id-history 记录（如果存在），避免与历史冲突
+    const historyFile = path.join(this.dataDir, '.id-history.json');
+    try {
+      if (fs.existsSync(historyFile)) {
+        const history = JSON.parse(fs.readFileSync(historyFile, 'utf-8'));
+        const datePrefix = `task-${date}-`;
+        for (const id of history.usedIds || []) {
+          if (id.startsWith(datePrefix)) {
+            const m = id.match(/^task-\d{8}-(\d{3})$/);
+            if (m) {
+              const n = parseInt(m[1], 10);
+              if (n > maxSeq) maxSeq = n;
+            }
+          }
+        }
+      }
+    } catch (_) { /* 历史文件损坏不阻塞业务，继续用最大目录序号 */ }
+
+    const seq = String(maxSeq + 1).padStart(3, '0');
+    const newId = `task-${date}-${seq}`;
+
+    // 写入 history，将来即使 newId 对应的目录被删除，下次仍不会复用
+    try {
+      let history = { usedIds: [] };
+      if (fs.existsSync(historyFile)) {
+        history = JSON.parse(fs.readFileSync(historyFile, 'utf-8'));
+      }
+      if (!Array.isArray(history.usedIds)) history.usedIds = [];
+      if (!history.usedIds.includes(newId)) history.usedIds.push(newId);
+      // 保留最近 1000 条，防止文件无限增长
+      if (history.usedIds.length > 1000) history.usedIds = history.usedIds.slice(-1000);
+      fs.writeFileSync(historyFile, JSON.stringify(history, null, 2));
+    } catch (e) {
+      console.warn('[FileManager] 写入 .id-history.json 失败（已忽略）:', e.message);
+    }
+
+    return newId;
   }
 
   createTask(taskId, originalName, faqName) {

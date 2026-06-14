@@ -28,6 +28,10 @@ beforeEach(() => {
         fs.rmSync(path.join(tempDir, entry), { recursive: true, force: true });
       }
     }
+    // 也清理 .id-history.json：generateTaskId 现在会用 history 防止 ID 复用，
+    // 测试间需要 reset 以维持原"sequential numbering"语义
+    const historyFile = path.join(tempDir, '.id-history.json');
+    if (fs.existsSync(historyFile)) fs.unlinkSync(historyFile);
   }
 });
 
@@ -57,6 +61,20 @@ describe('FileManager', () => {
       const id2 = fileManager.generateTaskId();
       expect(id1).toMatch(/-001$/);
       expect(id2).toMatch(/-002$/);
+    });
+
+    test('does NOT reuse IDs after task deletion (regression: 删 abort 把成功的也删了)', () => {
+      // 场景复现：用户先建 001 然后删除，再建任务时不能复用 001
+      const id1 = fileManager.generateTaskId();
+      fs.mkdirSync(path.join(tempDir, id1), { recursive: true });
+      const id2 = fileManager.generateTaskId();
+      fs.mkdirSync(path.join(tempDir, id2), { recursive: true });
+      // 删除 id1 模拟 user 主动删除 abort 任务
+      fs.rmSync(path.join(tempDir, id1), { recursive: true, force: true });
+      // 旧 bug 会把 id3 算成 002（与 id2 冲突）；正确行为是 003
+      const id3 = fileManager.generateTaskId();
+      expect(id3).not.toBe(id2);
+      expect(id3).toMatch(/-003$/);
     });
   });
 
