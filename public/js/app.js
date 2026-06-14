@@ -427,15 +427,30 @@ document.addEventListener('alpine:init', () => {
     startPolling(taskId) {
       // 避免重复启动同一个 task 的轮询
       if (this._pollHandles[taskId]) return;
+      // 注意：原实现每次轮询都调 loadTasks() 刷全列表，会放大请求数量。
+      // 当前任务详情已包含 status/failCategory 等关键字段，无需额外刷列表；
+      // 列表数据仅在用户主动切视图时刷新（见 selectView/loadTasks 调用方）。
       const poll = setInterval(async () => {
         try {
           const res = await this.apiFetch(`/api/tasks/${taskId}`);
           const data = await res.json();
           if (!data.task) return;
-          // 静默更新任务列表与当前任务（不弹 toast）
-          await this.loadTasks();
+          // 仅当用户正在看这个任务时同步当前任务详情
           if (this.selectedTaskId === taskId) {
             this.currentTask = data.task;
+          }
+          // 列表里这个 task 的关键字段就地更新（避免请求全列表）
+          const idx = this.tasks ? this.tasks.findIndex(t => t.taskId === taskId) : -1;
+          if (idx >= 0) {
+            this.tasks[idx] = Object.assign({}, this.tasks[idx], {
+              status: data.task.status,
+              failCategory: data.task.failCategory,
+              failReason: data.task.failReason
+            });
+          }
+          // 终态命中时停止轮询，避免长时间空跑
+          if (data.task.status && data.task.status !== 'analyzing' && data.task.status !== 'queued') {
+            this.stopPolling(taskId);
           }
         } catch (e) {
           console.error('轮询失败:', e);

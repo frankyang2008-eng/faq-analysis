@@ -20,14 +20,36 @@ app.use(express.json());
 app.use(express.static(path.join(__dirname, '../public')));
 
 // 细粒度速率限制
+//
+// 容量计算（典型场景）：
+//   - 前端每 10 秒轮询每个 analyzing task：每 task 12 次/分钟 = 180 次/15min
+//   - 设置页 / 任务列表页 用户可能开多个标签 → 单用户峰值轻松破 500/15min
+//   - GET /api/tasks/* 与 /api/settings/* 为只读类，应宽松；写入 / 触发类才严格
+// 修复：把全局阈值从 100 提到 1000；GET 类轮询路径用 skip 直接放行
+//      触发类 / 写入类继续保持严格（max=5/20/70）
 if (rateLimit) {
-  // 全局限制：100 req / 15min
+  // 全局限制：1000 req / 15min（覆盖前端轮询 + 多 task 场景）
   const globalLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
-    max: 100,
+    max: 1000,
     message: { success: false, error: 'Too many requests, please try again later' },
     standardHeaders: true,
-    legacyHeaders: false
+    legacyHeaders: false,
+    // 跳过只读 GET 的轮询/查询类端点：
+    //   - /api/tasks(/:id)        前端 10s 轮询 + 列表
+    //   - /api/settings/*         设置页加载 / 切换 tab
+    //   - /api/health             心跳
+    // 这些端点本身仍受到 apiKeyAuth 与 server 处理能力的天然限制
+    skip: (req) => {
+      if (req.method !== 'GET') return false;
+      const p = req.path || '';
+      return (
+        p === '/tasks' ||
+        p.startsWith('/tasks/') ||
+        p.startsWith('/settings') ||
+        p === '/health'
+      );
+    }
   });
 
   // 上传限制：70 req / 15min
