@@ -78,14 +78,17 @@
 | `write` | 写输出文件 | 仅 `{task-dir}/output/` 内 |
 | `exec` | `ls`, `wc`, `grep`, `cat`, `mkdir` | 仅 `{task-dir}/` 内 |
 | `update_plan` | 更新执行计划 | 每阶段开始时调用一次 |
-| Vision（read image）| 视觉对比图片内容 | 仅本地 images/ |
+| Vision（read image）| 视觉对比图片内容 | 本地 images/ 优先；满足 R1 例外的外部图片 URL 也允许 |
+| **网络读取（仅图片）** | **阶段三：当 FAQ/原文已写出图片 URL 且本地无对应文件时，GET 该图片用于视觉理解** | **仅图片扩展名（jpg/jpeg/png/gif/webp/bmp）/ 仅 GET / 不带凭证 / 不跟随到非图片重定向 / 视觉结论仅辅助、不能覆盖 original.md 文字证据** |
 
 ## 禁止的工具（黑名单 — 红线）
 
 | 工具 | 原因 |
 |------|------|
-| `web_search` / `webfetch` / `http_get` | R1 红线：禁止网络搜索 |
-| `curl` / `wget` | R1 红线：禁止网络外发 |
+| `web_search` / 搜索引擎 | R1 红线：禁止主动搜索资料 |
+| `webfetch` / `http_get` 读取**非图片** HTML/JSON/API | R1 红线：禁止把网页当事实证据 |
+| `curl` / `wget` 读取**非图片** | R1 红线 |
+| `curl -X POST` / 任何 `PUT` / `DELETE` / 带凭证请求 | R1 红线：禁止网络外发 / 禁止改外部状态 |
 | `sessions_spawn` | R4 红线：禁止子任务派发 |
 | `message` / `sessions_send` | 与本任务无关 |
 | 任何写入 `{task-dir}/output/` 之外的操作 | R5 红线：禁止越界 |
