@@ -804,14 +804,70 @@ document.addEventListener('alpine:init', () => {
     // 格式化 trajectory 事件用于人类阅读
     formatTrajectoryEvent(evt) {
       if (!evt || !evt.type) return '';
-      const ts = evt.ts ? new Date(evt.ts).toLocaleTimeString('zh-CN') : '';
-      const head = `[${ts}] ${evt.type}`;
+      // v3 schema 用 .timestamp; 老 trajectory.jsonl schema 用 .ts; 兜底 detail.timestamp
+      const tsRaw = evt.ts || evt.timestamp || (evt.message && evt.message.timestamp) || null;
+      let tsStr = '';
+      if (tsRaw) {
+        try {
+          const d = typeof tsRaw === 'number' ? new Date(tsRaw) : new Date(tsRaw);
+          if (!isNaN(d.getTime())) tsStr = d.toLocaleTimeString('zh-CN');
+        } catch (_) { /* ignore */ }
+      }
+      const head = `[${tsStr}] ${evt.type}`;
+
+      // 把 v3 schema content 数组化简为可读文字
+      const flattenContent = (content) => {
+        if (!content) return '';
+        if (typeof content === 'string') return content;
+        if (!Array.isArray(content)) return JSON.stringify(content).slice(0, 500);
+        const parts = [];
+        for (const c of content) {
+          if (!c || typeof c !== 'object') continue;
+          if (c.type === 'text' && c.text) parts.push(c.text);
+          else if (c.type === 'thinking' && c.thinking) parts.push('💭 ' + c.thinking);
+          else if (c.type === 'toolCall') {
+            const tn = c.toolName || c.name || 'tool';
+            const args = c.input ? JSON.stringify(c.input).slice(0, 300) : '';
+            parts.push(`🔧 ${tn}(${args})`);
+          } else if (c.type === 'toolResult') {
+            const r = (c.content || c.text || '').toString().slice(0, 400);
+            parts.push(`✅ ${r}`);
+          } else if (c.text) {
+            parts.push(c.text);
+          }
+        }
+        return parts.join('\n').slice(0, 800);
+      };
+
       try {
+        // ---- OpenClaw v3 schema ----
+        if (evt.type === 'session') {
+          const v = evt.version ? ` v${evt.version}` : '';
+          return `${head}${v}  cwd=${evt.cwd || '?'}  id=${(evt.id || '').slice(0, 8)}`;
+        }
+        if (evt.type === 'model_change') {
+          return `${head}  ${evt.provider || ''}/${evt.modelId || '?'}`;
+        }
+        if (evt.type === 'thinking_level_change') {
+          return `${head}  level=${evt.thinkingLevel || '?'}`;
+        }
+        if (evt.type === 'custom') {
+          const ct = evt.customType || '';
+          const detail = evt.data ? JSON.stringify(evt.data).slice(0, 200) : '';
+          return `${head}  ${ct}  ${detail}`;
+        }
+        if (evt.type === 'message') {
+          const role = (evt.message && evt.message.role) || '?';
+          const body = flattenContent(evt.message && evt.message.content);
+          return `${head}  [${role}]\n  ${body || '(empty)'}`;
+        }
+
+        // ---- 老 trajectory schema（向后兼容）----
         if (evt.type === 'session.started') return `${head}  开始会话`;
         if (evt.type === 'session.ended') {
           const status = evt.data && evt.data.status;
           const term = evt.data && evt.data.terminalError;
-          return `${head}  ${status}${term ? ` / ${term}` : ''}`;
+          return `${head}  ${status || ''}${term ? ` / ${term}` : ''}`;
         }
         if (evt.type === 'model.completed') {
           const msgs = (evt.data && evt.data.messagesSnapshot) || [];
@@ -825,7 +881,18 @@ document.addEventListener('alpine:init', () => {
           const msg = (evt.data && evt.data.userMessage) || '';
           return `${head}  ${msg.slice(0, 200)}`;
         }
-        return head;
+        if (evt.type === 'context.compiled') {
+          const tools = (evt.data && evt.data.tools) || [];
+          const imgs = (evt.data && evt.data.imagesCount) || 0;
+          return `${head}  tools=${Array.isArray(tools) ? tools.length : 0}  images=${imgs}`;
+        }
+        if (evt.type === 'trace.metadata' || evt.type === 'trace.artifacts') {
+          return head;
+        }
+
+        // ---- 未知类型：尽力打印一些 ----
+        const summary = JSON.stringify({ ...evt, type: undefined }).slice(0, 300);
+        return `${head}  ${summary}`;
       } catch (e) {
         return head;
       }
