@@ -133,9 +133,17 @@ fi
 # ============================================
 log "检测 agent prompt 上下文 .md 中的 /root/.openclaw 错误引用..."
 PROMPT_FIXED=0
-for prompt_file in /app/data/tasks/AGENTS.md /app/data/tasks/SOUL.md \
-                   /app/data/tasks/IDENTITY.md /app/data/tasks/MEMORY.md \
-                   /app/data/tasks/TOOLS.md /app/data/tasks/USER.md; do
+# 待自愈文件清单（容器视角路径）
+# - /app/data/tasks/*.md：OpenClaw 自动加载到 system prompt 的"Project Context"
+# - /home/node/.openclaw/agents/*/agent/README.md：agent 启动时可能被探索性读取
+PROMPT_FILES="/app/data/tasks/AGENTS.md /app/data/tasks/SOUL.md \
+              /app/data/tasks/IDENTITY.md /app/data/tasks/MEMORY.md \
+              /app/data/tasks/TOOLS.md /app/data/tasks/USER.md"
+# 同时扫描所有 agent 子目录下的 README.md
+for agent_readme in /home/node/.openclaw/agents/*/agent/README.md; do
+    [ -f "$agent_readme" ] && PROMPT_FILES="$PROMPT_FILES $agent_readme"
+done
+for prompt_file in $PROMPT_FILES; do
     if [ -f "$prompt_file" ] && grep -q "/root/.openclaw" "$prompt_file" 2>/dev/null; then
         # 用 ~/.openclaw 替换（容器内 ~ = /home/node）
         # 容器进程已是 node 用户，无法写宿主机 root 拥有的文件，所以只能在容器内有写权限时改
