@@ -199,9 +199,36 @@ version: 2.0
 
 ### 阶段四：输出生成（≤ 10% 时间预算）
 
-> **R6 + R7 强制约束**：进入此阶段后，**唯一允许的行为**是连续调用 write/exec tool 直到三个文件落盘 + 自检通过。
+> **R6 + R7 + R9 强制约束**：进入此阶段后，**唯一允许的行为**是连续调用 write/exec tool 直到三个文件落盘 + 自检通过。
 > **禁止**输出任何"正在写"/"即将完成"/"预计 X 分钟"等进度文字。
 > **禁止**对用户催促做文字回应（继续调用 tool 才是正确响应）。
+> **禁止**"并行产出三个文件"或"一次性写完所有内容"——必须严格分批，每个 turn 只 write 一个文件 + 一个验证 exec。
+
+#### R9 防 length 截断（强制分批写入）
+
+**核心原则**：单个 assistant turn 的输出（thinking + text + toolCall args）总 token 数有上限。一次性 write 三个大文件几乎必然撞 `stopReason=length`。
+
+**强制执行模式**：
+```
+Turn 1: write revised-faq.md (题数 N，可能 30-100KB)
+        + exec ls -la {task-dir}/output/ (确认字节数)
+Turn 2: write analysis-report.md (≤ 500字 + 表格)
+        + exec wc -l {task-dir}/output/analysis-report.md
+Turn 3: write score-summary.json (严格 schema)
+        + exec cat {task-dir}/output/score-summary.json | jq .total_questions
+Turn 4: 自检 (R8 题数一致性)
+```
+
+**对超大 revised-faq.md 的额外保险（题数 > 50 时强制启用）**：
+- Turn 1a: write revised-faq.md (前 1/2 题)
+- Turn 1b: exec sh -c 'cat >> {task-dir}/output/revised-faq.md <<< "..."'  追加后 1/2 题
+- 或：用 exec 多次 cat >> 追加，每次 ≤ 30KB
+
+**评估自己输出长度的方法**：
+- 阶段二做完时，估算 revised-faq.md 总字节数
+  - N=51 题，平均每题 1KB → 51KB → 一次 write 风险中等
+  - N>80 题 → 必然分批
+- 估算后，**主动**在 thinking 里宣布"我将分 X turn 写入 revised-faq.md"，然后严格按计划执行
 
 按以下顺序写 3 个文件，每写完一个用 `exec ls` 验证字节数：
 
@@ -273,9 +300,12 @@ exec ls -la {task-dir}/output/
 exec wc -l {task-dir}/output/revised-faq.md
 exec wc -l {task-dir}/output/analysis-report.md
 exec cat {task-dir}/output/score-summary.json | jq .total_questions
+
+# R8 完整性校验（关键）
+exec sh -c 'N=$(grep -cE "^### |^## " {task-dir}/faq.md); M=$(grep -cE "^### |^## " {task-dir}/output/revised-faq.md); J=$(jq ".total_questions" {task-dir}/output/score-summary.json); P=$(jq ".per_question_scores | length" {task-dir}/output/score-summary.json); echo "input=$N revised=$M json_total=$J json_per=$P"; [ "$N" = "$M" ] && [ "$N" = "$J" ] && [ "$N" = "$P" ] && echo "OK" || echo "FAIL"'
 ```
 
-任何文件缺失或 0 字节 → 立即返工。
+任何文件缺失 / 0 字节 / 题数不匹配 → 立即返工补齐。**禁止以"已完成"为由结束。**
 
 ---
 
@@ -311,6 +341,9 @@ agent 在执行过程中，每完成 5 题就执行一次自检：
 ## 自检清单（agent 在结束前必须自问）
 
 - [ ] 三个输出文件全部生成？
+- [ ] **revised-faq.md 题数 == faq.md 题数？（R8 强制）**
+- [ ] **score-summary.json total_questions == faq.md 题数？（R8 强制）**
+- [ ] **score-summary.json per_question_scores.length == total_questions？（R8 强制）**
 - [ ] 每个 1 分都有 §章节号 + 逐字引用？
 - [ ] score-summary.json 的 total_questions 与 per_question_scores.length 一致？
 - [ ] 修订版 revised-faq.md 保留了 FAQ 原始图片路径形式（OSS URL 不强制改本地）？
