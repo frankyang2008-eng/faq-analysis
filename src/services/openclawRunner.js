@@ -694,7 +694,9 @@ async function runAnalysis(taskId, agentId) {
     // 成功完成
     cleanupWatcher(watcherHandle, watcherStartPoll);
     const duration = Math.round((Date.now() - startTime) / 1000);
-    console.log(`${LOG_PREFIX} 任务 ${taskId} 分析完成，耗时 ${duration}s，输出文件: ${outputCheck.files.join(', ')}`);
+    // 防御编码：outputCheck 理论上总是 {files, missing, ...}，但极端竞态下可能为 undefined
+    const safeFiles = (outputCheck && Array.isArray(outputCheck.files)) ? outputCheck.files : [];
+    console.log(`${LOG_PREFIX} 任务 ${taskId} 分析完成，耗时 ${duration}s，输出文件: ${safeFiles.join(', ') || '(检查产物目录)'}`);
     fileManager.updateMeta(taskId, {
       status: 'completed',
       completedAt: new Date().toISOString(),
@@ -705,7 +707,30 @@ async function runAnalysis(taskId, agentId) {
 
   } catch (err) {
     // 兜底：所有未预期的异常都不应抛出到调用者
+    // 注意：catch 路径需特别小心 — 如果产物已经齐全，应当尊重业务事实标 completed
+    // 而不是因为代码 bug（如 outputCheck.files 临时为 undefined）就把成功任务误判为 failed
     console.error(`${LOG_PREFIX} 未预期错误，任务 ${taskId}:`, err);
+    console.error(`${LOG_PREFIX} 错误堆栈: ${err && err.stack ? err.stack : '(no stack)'}`);
+
+    // 安全网：catch 触发时再做一次产物校验，齐全则标 completed 而非 failed
+    try {
+      const finalCheck = fileManager.checkOutput(taskId);
+      if (finalCheck && finalCheck.complete) {
+        const duration = Math.round((Date.now() - startTime) / 1000);
+        console.warn(`${LOG_PREFIX} 任务 ${taskId}: catch 路径检测到产物齐全，按 completed 处理（业务优先于代码异常）`);
+        fileManager.updateMeta(taskId, {
+          status: 'completed',
+          completedAt: new Date().toISOString(),
+          duration,
+          failReason: null
+        });
+        queueManager.complete(taskId);
+        return;
+      }
+    } catch (e) {
+      console.warn(`${LOG_PREFIX} catch 路径产物校验失败（已忽略）: ${e.message}`);
+    }
+
     fileManager.updateMeta(taskId, {
       status: 'failed',
       failReason: '分析执行失败，请重试',
