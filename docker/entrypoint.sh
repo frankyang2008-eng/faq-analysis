@@ -123,6 +123,36 @@ if [ "$DEAD_LINKS_FOUND" -gt 0 ]; then
 fi
 
 # ============================================
+# 2.4.2 检测并修复 agent prompt 上下文 markdown（AGENTS/SOUL/IDENTITY/MEMORY/TOOLS/USER）
+# 中错误的 /root/.openclaw 路径引用
+# 背景：这些 .md 文件由 OpenClaw 自动加载到 agent 的 system prompt
+#       一旦内容里写"读取 /root/.openclaw/skills/..."，agent 会按此路径
+#       发起 read tool 调用 → 容器内 /root 不存在 → EACCES
+#       trajectory 上会留下 read error 事件，造成"成功任务也有 EACCES"假象
+# 修复：把这些 .md 文件中的 /root/.openclaw 全部替换为 ~/.openclaw（容器视角）
+# ============================================
+log "检测 agent prompt 上下文 .md 中的 /root/.openclaw 错误引用..."
+PROMPT_FIXED=0
+for prompt_file in /app/data/tasks/AGENTS.md /app/data/tasks/SOUL.md \
+                   /app/data/tasks/IDENTITY.md /app/data/tasks/MEMORY.md \
+                   /app/data/tasks/TOOLS.md /app/data/tasks/USER.md; do
+    if [ -f "$prompt_file" ] && grep -q "/root/.openclaw" "$prompt_file" 2>/dev/null; then
+        # 用 ~/.openclaw 替换（容器内 ~ = /home/node）
+        # 容器进程已是 node 用户，无法写宿主机 root 拥有的文件，所以只能在容器内有写权限时改
+        if [ -w "$prompt_file" ]; then
+            sed -i 's|/root/\.openclaw|~/.openclaw|g' "$prompt_file" && \
+                PROMPT_FIXED=$((PROMPT_FIXED + 1)) && \
+                log "  已修复: $prompt_file"
+        else
+            log "  WARN: $prompt_file 含 /root/.openclaw 但容器内无写权限，请在宿主机端修复"
+        fi
+    fi
+done
+if [ "$PROMPT_FIXED" -gt 0 ]; then
+    log "agent prompt /root 引用检测：修复 $PROMPT_FIXED 个文件"
+fi
+
+# ============================================
 # 2.5 确保 gateway.controlUi.allowedOrigins 包含 SSH 隧道访问场景
 # 解决：浏览器通过 SSH 隧道访问 http://127.0.0.1:38789 时
 #       OpenClaw Gateway 拒绝 WebSocket 握手 (origin-mismatch / code 4008)
