@@ -82,8 +82,27 @@ function getConfig() {
 
 /**
  * 保存完整配置对象（内部使用，带锁和备份）
+ * 写入失败时抛出语义化错误，便于上层（路由）转化为友好提示
  */
 function _saveConfig(configObj) {
+  // 写入前预检：明确捕获权限问题，给出可操作的修复指引
+  // 背景：宿主机 root 用户调试时（mv/cp）会污染 bind mount 文件 owner，
+  //       导致容器内 node(uid=1000) 写入失败 EACCES
+  try {
+    fs.accessSync(CONFIG_FILE, fs.constants.W_OK);
+  } catch (accessErr) {
+    if (accessErr && accessErr.code === 'EACCES') {
+      const hint = `配置文件无写权限：${CONFIG_FILE}。`
+        + ` 请在宿主机执行：chown 1000:1000 <bind mount 路径>/agents.json`
+        + `（如 /usrdata/faq-v2/data/config/agents.json）`;
+      const err = new Error(hint);
+      err.code = 'EACCES_CONFIG';
+      err.path = CONFIG_FILE;
+      throw err;
+    }
+    // 其他错误（如文件不存在）走正常写入分支让 fs.writeFileSync 报告
+  }
+
   acquireLock();
   try {
     backupConfig();

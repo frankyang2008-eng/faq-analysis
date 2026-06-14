@@ -115,6 +115,32 @@ else
 fi
 
 # ============================================
+# 2.6 探测 /app/config 与 /app/data 是否存在 owner 不匹配的文件
+# 背景：宿主机 root 用户调试时使用 mv/cp/jq > file 操作，
+#       导致 bind mount 文件 owner 变成 root，
+#       node 进程（uid=1000）写 agents.json 时报 EACCES: permission denied
+# 设计：entrypoint 以 node 用户（uid=1000）运行，无法 chown root 文件
+#       仅做检测 + 友好警告，让运维知道需要在宿主机端 chown 修复
+#       同时尝试 chown 自己的文件以维持基线幂等性
+# ============================================
+NODE_UID=1000
+NODE_GID=1000
+for owned_dir in /app/config /app/data; do
+    if [ -d "$owned_dir" ]; then
+        BAD_FILES="$(find "$owned_dir" -not -uid "$NODE_UID" 2>/dev/null | head -10)"
+        BAD_COUNT="$(echo "$BAD_FILES" | grep -c '.' 2>/dev/null || echo 0)"
+        if [ "$BAD_COUNT" -gt 0 ] && [ -n "$BAD_FILES" ]; then
+            log "WARN: $owned_dir 下检测到 $BAD_COUNT 个非 node 拥有的条目（写入会触发 EACCES）"
+            log "WARN: 受影响文件示例（最多 10 个）："
+            echo "$BAD_FILES" | while read -r f; do log "WARN:   - $f"; done
+            log "WARN: 请在宿主机执行: chown -R 1000:1000 <bind mount path>"
+            # 尝试自己 chown 一遍（node 拥有的文件会成功，root 拥有的会静默失败）
+            chown -R "$NODE_UID:$NODE_GID" "$owned_dir" 2>/dev/null || true
+        fi
+    fi
+done
+
+# ============================================
 # 3. 启动 OpenClaw Gateway（后台）
 # --bind 合法值：loopback / lan / tailnet / auto / custom
 # 容器内使用 lan 暴露给同 docker 网络的服务（通过宿主机 38789 SSH 隧道访问）
