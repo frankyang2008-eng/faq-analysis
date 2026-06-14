@@ -181,11 +181,16 @@ function getAgents() {
 
 /**
  * 按 ID 获取单个 Agent
+ * 兜底逻辑：若 saveAgents 去重失效（直接写文件），同 id 多条时优先返回 default=true 的那条
  */
 function getAgent(id) {
   if (!id) throw new Error('Agent id 不能为空');
   const agents = getAgents();
-  return agents.find(a => a.id === id) || null;
+  const matches = agents.filter(a => a.id === id);
+  if (matches.length === 0) return null;
+  if (matches.length === 1) return matches[0];
+  // 同 id 多条时（数据异常），优先返回 default=true，否则取第一个
+  return matches.find(a => a.default === true) || matches[0];
 }
 
 /**
@@ -203,6 +208,22 @@ function getDefaultAgent() {
 function saveAgents(agents) {
   if (!Array.isArray(agents) || agents.length === 0) {
     throw new Error('agents 数组不能为空');
+  }
+  // R: id 唯一性保护（防止两个 agent 撞 id 导致 .find() 永远命中第一条）
+  const seen = new Set();
+  const dups = [];
+  for (const a of agents) {
+    if (!a || !a.id) throw new Error('Agent 必须包含有效的 id');
+    if (seen.has(a.id)) dups.push(a.id);
+    seen.add(a.id);
+  }
+  if (dups.length > 0) {
+    throw new Error(`Agent id 重复: ${[...new Set(dups)].join(', ')}。同 id 不允许多条配置；请使用不同 id（如 faq-analysis-v2-doubao / faq-analysis-v2-minimax）`);
+  }
+  // default=true 至多一个（多个 default 时，让 getDefaultAgent 行为不可预期）
+  const defaultCount = agents.filter(a => a.default === true).length;
+  if (defaultCount > 1) {
+    throw new Error(`只能设置一个默认 Agent，当前有 ${defaultCount} 个 default=true`);
   }
   const cfg = getConfig();
   cfg.agents = agents;
