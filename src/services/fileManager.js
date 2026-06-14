@@ -310,17 +310,65 @@ class FileManager {
     // SKILL.md 约定：FAQ 分析任务必须生成的三个产物
     const REQUIRED_FILES = ['revised-faq.md', 'analysis-report.md', 'score-summary.json'];
     if (!fs.existsSync(outputDir)) {
-      return { hasOutput: false, complete: false, files: [], missing: [...REQUIRED_FILES] };
+      return { hasOutput: false, complete: false, files: [], missing: [...REQUIRED_FILES], coverage: null };
     }
     // 列出所有产物文件（.md 与 .json 都纳入，避免漏掉 score-summary.json）
     const allFiles = fs.readdirSync(outputDir).filter((f) => /\.(md|json)$/i.test(f));
     // 计算缺失的必需文件
     const missing = REQUIRED_FILES.filter((req) => !allFiles.includes(req));
+
+    // 计算题数覆盖率（R8 输出完整性）
+    // 输入题数 = faq.md 中的 ### 或 ## 标题数；输出题数 = revised-faq.md 中的 ### 或 ##
+    // 任一文件读取失败时 coverage 为 null（不阻塞主流程）
+    let coverage = null;
+    try {
+      const taskDir = path.join(this.dataDir, taskId);
+      const faqFile = path.join(taskDir, 'faq.md');
+      const revisedFile = path.join(outputDir, 'revised-faq.md');
+      const summaryFile = path.join(outputDir, 'score-summary.json');
+      const countQuestions = (filepath) => {
+        if (!fs.existsSync(filepath)) return null;
+        const content = fs.readFileSync(filepath, 'utf-8');
+        const matches = content.match(/^(?:###|##)\s/gm);
+        return matches ? matches.length : 0;
+      };
+      const inputCount = countQuestions(faqFile);
+      const revisedCount = countQuestions(revisedFile);
+      let summaryTotal = null;
+      let summaryPerLen = null;
+      if (fs.existsSync(summaryFile)) {
+        try {
+          const j = JSON.parse(fs.readFileSync(summaryFile, 'utf-8'));
+          summaryTotal = typeof j.total_questions === 'number' ? j.total_questions : null;
+          summaryPerLen = Array.isArray(j.per_question_scores) ? j.per_question_scores.length : null;
+        } catch (_) { /* 忽略 JSON 解析失败 */ }
+      }
+      if (inputCount !== null) {
+        const consistent = revisedCount !== null
+          && summaryTotal !== null
+          && summaryPerLen !== null
+          && revisedCount === inputCount
+          && summaryTotal === inputCount
+          && summaryPerLen === inputCount;
+        coverage = {
+          inputCount,
+          revisedCount,
+          summaryTotal,
+          summaryPerLen,
+          consistent,
+          coverageRate: inputCount > 0 ? Math.round((revisedCount || 0) / inputCount * 100) / 100 : null
+        };
+      }
+    } catch (_e) {
+      coverage = null;
+    }
+
     return {
       hasOutput: allFiles.length > 0,
       complete: missing.length === 0,
       files: allFiles,
-      missing
+      missing,
+      coverage
     };
   }
 

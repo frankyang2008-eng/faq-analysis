@@ -79,6 +79,24 @@ version: 2.0
 - **禁止**在上述 tool 序列未全部成功的情况下结束 session（即不得让 stopReason 为 null/end_turn）
 - 若任何一步失败 → 必须重试或修正，**不得**用文字描述"已完成"绕过
 
+### R8 输出完整性（防"只做一半就交卷"）
+- `revised-faq.md` 中的问题数 **必须等于** `faq.md` 中的问题数
+- `score-summary.json` 中 `total_questions` **必须等于** `faq.md` 中的问题数
+- `score-summary.json` 中 `per_question_scores.length` **必须等于** `total_questions`
+- 强制自检（阶段四 4.4 要做的额外验证）：
+  ```
+  exec grep -c "^### " {task-dir}/faq.md         # 输入题数 N
+  exec grep -c "^### " {task-dir}/output/revised-faq.md  # 输出题数 M
+  # 断言 M == N
+  exec cat {task-dir}/output/score-summary.json | jq ".total_questions, (.per_question_scores | length)"
+  # 断言两者都 == N
+  ```
+- 任何题数不匹配 → 任务无效，必须返工补齐缺失题目
+- **禁止**以"上下文不够"/"超时"为理由提前交卷；正确做法是分批写入：
+  - 先 write 前 K 题到 revised-faq.md
+  - 再用 `exec cat >> revised-faq.md` 或多次 write 追加剩余题目
+  - score-summary.json 仅在全部题目分析完后一次性写入
+
 ---
 
 ## 输入参数
@@ -181,6 +199,10 @@ version: 2.0
 
 ### 阶段四：输出生成（≤ 10% 时间预算）
 
+> **R6 + R7 强制约束**：进入此阶段后，**唯一允许的行为**是连续调用 write/exec tool 直到三个文件落盘 + 自检通过。
+> **禁止**输出任何"正在写"/"即将完成"/"预计 X 分钟"等进度文字。
+> **禁止**对用户催促做文字回应（继续调用 tool 才是正确响应）。
+
 按以下顺序写 3 个文件，每写完一个用 `exec ls` 验证字节数：
 
 #### 4.1 `{task-dir}/output/revised-faq.md`
@@ -269,6 +291,8 @@ agent 在执行过程中，每完成 5 题就执行一次自检：
 | 评分理由超过 100 字 | 压缩到 ≤ 50 字 |
 | 引用位置写"参见原文" | 不合法。必须给出 §章节号或行号 |
 | 输出报告超过 500 字 | 删冗余，保留评分分布 + 主要问题 |
+| 想说"已完成阶段一二，正在写..." | **R6 红线**。立即停止文字回复，下一个动作必须是 write tool |
+| 用户催"进度怎么样" | **R6 红线**。不要用文字安抚，直接调用下一个 tool 推进任务 |
 
 ---
 
