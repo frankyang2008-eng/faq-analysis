@@ -162,13 +162,32 @@ function _syncToOpenclawJson(agents) {
       touched++;
     }
     if (a.timeout && target.timeoutSecondsDefault !== a.timeout) {
-      target.timeoutSecondsDefault = a.timeout;
-      touched++;
+      // 注意: timeoutSecondsDefault 不是所有 OpenClaw schema 版本都接受为 agents.list[] 下的字段
+      // 旧版/严格 schema 会报 "agents.list.0: Invalid input" 导致 Gateway 启动失败
+      // 仅当 target 本身已存在该字段时才更新（说明 schema 接受），否则跳过避免破坏现有 agent 条目
+      if (Object.prototype.hasOwnProperty.call(target, 'timeoutSecondsDefault')) {
+        target.timeoutSecondsDefault = a.timeout;
+        touched++;
+      }
     }
   }
   if (touched === 0) return;
+  // 写入前先备份；写入后调用 openclaw config validate 自检；失败则回滚
+  const backup = fs.readFileSync(OPENCLAW_JSON, 'utf-8');
   fs.writeFileSync(OPENCLAW_JSON, JSON.stringify(oc, null, 2) + '\n', 'utf-8');
-  console.log(`[configManager] openclaw.json 已同步 (${touched} 字段)`);
+  try {
+    require('child_process').execSync('openclaw config validate', {
+      stdio: 'pipe',
+      encoding: 'utf-8',
+      timeout: 5000
+    });
+    console.log(`[configManager] openclaw.json 已同步 (${touched} 字段, schema valid)`);
+  } catch (e) {
+    // schema 校验失败 → 立即回滚，避免容器重启时 Gateway 启动失败
+    fs.writeFileSync(OPENCLAW_JSON, backup, 'utf-8');
+    const stderr = e.stderr ? e.stderr.toString().slice(0, 200) : e.message.slice(0, 200);
+    throw new Error(`openclaw.json schema 校验失败，已回滚: ${stderr}`);
+  }
 }
 
 /**
