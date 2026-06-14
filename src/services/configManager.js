@@ -7,6 +7,12 @@ const config = require('../utils/config');
 const CONFIG_FILE = path.join(config.configDir, 'agents.json');
 const lockFile = CONFIG_FILE + '.lock';
 
+// OpenClaw runtime 配置文件（容器内路径）
+// 用户在 FAQ-V2 设置 UI 修改 model/thinking 时，必须同步到这个文件
+// 否则 OpenClaw Control UI 显示的 agent 默认值仍是旧值
+const OPENCLAW_JSON = process.env.OPENCLAW_CONFIG_FILE
+  || '/home/node/.openclaw/openclaw.json';
+
 /**
  * Agent 配置 Schema 验证
  * @param {object} agent
@@ -110,6 +116,59 @@ function _saveConfig(configObj) {
   } finally {
     releaseLock();
   }
+  // 双向同步：把 agents.json 中的 model/thinking/timeout 写回 openclaw.json
+  // 让 OpenClaw Control UI 显示的 agent 默认值与 FAQ-V2 设置 UI 一致
+  // 此操作失败不影响主流程（仅打印 warn）
+  try {
+    _syncToOpenclawJson(configObj.agents || []);
+  } catch (syncErr) {
+    console.warn(`[configManager] 同步 openclaw.json 失败（不影响主流程）: ${syncErr.message}`);
+  }
+}
+
+/**
+ * 把 agents.json 的 model/thinking/timeout 同步到 openclaw.json
+ * 仅修改 OpenClaw 已有的 agents.list[]；不增加/删除条目（避免破坏其他 agent）
+ *
+ * @param {Array} agents - FAQ-V2 自有的 agents 数组（来自 agents.json）
+ */
+function _syncToOpenclawJson(agents) {
+  if (!agents || agents.length === 0) return;
+  if (!fs.existsSync(OPENCLAW_JSON)) {
+    // 容器外 / 测试环境无 openclaw.json，静默跳过
+    return;
+  }
+  let oc;
+  try {
+    oc = JSON.parse(fs.readFileSync(OPENCLAW_JSON, 'utf-8'));
+  } catch (e) {
+    throw new Error(`openclaw.json 解析失败: ${e.message}`);
+  }
+  if (!oc.agents || !Array.isArray(oc.agents.list)) {
+    // schema 不符（也可能是旧版结构），保险起见跳过
+    return;
+  }
+  let touched = 0;
+  for (const a of agents) {
+    const idx = oc.agents.list.findIndex(x => x.id === a.id);
+    if (idx === -1) continue;
+    const target = oc.agents.list[idx];
+    if (a.model && target.model !== a.model) {
+      target.model = a.model;
+      touched++;
+    }
+    if (a.thinking && target.thinkingDefault !== a.thinking) {
+      target.thinkingDefault = a.thinking;
+      touched++;
+    }
+    if (a.timeout && target.timeoutSecondsDefault !== a.timeout) {
+      target.timeoutSecondsDefault = a.timeout;
+      touched++;
+    }
+  }
+  if (touched === 0) return;
+  fs.writeFileSync(OPENCLAW_JSON, JSON.stringify(oc, null, 2) + '\n', 'utf-8');
+  console.log(`[configManager] openclaw.json 已同步 (${touched} 字段)`);
 }
 
 /**
