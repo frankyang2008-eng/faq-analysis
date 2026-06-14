@@ -40,7 +40,8 @@ version: 2.0
 **网络读取后的处理**：
 - 视觉对比结果只能用于：阶段三"图片是否与 original.md 描述一致"判定
 - 评分理由仍需引用 `original.md §章节` 文字证据，**不得**仅以"图片显示..."为最终依据
-- 如果 URL 不可访问 / 超时 / 非图片：该题图片审核降级为"无法验证"，评 2 分，`evidence` 注明"图片 URL 不可访问"
+- 如果 URL 不可访问 / 超时 / 非图片：该题图片审核降级为"无法验证"，evidence 注明"图片 URL 不可访问"，**不影响**该题文字部分的评分
+- **图片路径形式不影响评分**：内容匹配 → 不因 OSS URL 降级；revised-faq.md 不强制替换路径
 
 ### R2 证据链强制内联
 - 每条评分必须给出**精确引用**，格式：`> 参见 original.md 第 N 节 / 第 X 行 / 表 Y`
@@ -63,6 +64,20 @@ version: 2.0
   - `{task-dir}/output/analysis-report.md`
   - `{task-dir}/output/score-summary.json`
 - 任何文件缺失 → 任务无效
+
+### R6 禁止虚假进度（防"光说不做"）
+- **禁止**在未实际调用 write tool 的情况下，输出任何形如 "已完成"/"正在写入"/"预计 X 分钟内完成" 的进度声明
+- 任何进度陈述必须**先有对应 tool call 完成**，再在文本中描述
+- 收到用户催促（如 "进度怎么样"）时，**唯一合法响应**是：继续调用下一个 tool（写文件 / exec 验证），**禁止**仅用文字回复安抚
+- 违反 → 任务无效，必须立即重新执行未完成阶段
+
+### R7 强制 tool 闭环（结束前必须验证产物落地）
+- 在输出最终总结前，**必须**完成以下 tool call 序列且全部成功：
+  1. `write` 三个输出文件
+  2. `exec ls -la {task-dir}/output/` 验证三个文件存在且字节数 > 0
+  3. `exec cat {task-dir}/output/score-summary.json | jq .total_questions` 验证 JSON 合法
+- **禁止**在上述 tool 序列未全部成功的情况下结束 session（即不得让 stopReason 为 null/end_turn）
+- 若任何一步失败 → 必须重试或修正，**不得**用文字描述"已完成"绕过
 
 ---
 
