@@ -66,7 +66,6 @@ describe('OpenClawRunner', () => {
       const taskId = `task-${today}-001`;
       const taskDir = path.join(tempDir, taskId);
       fs.mkdirSync(path.join(taskDir, 'output'), { recursive: true });
-      
       const agentConfig = {
         id: 'test-agent',
         model: 'test-model/v1',

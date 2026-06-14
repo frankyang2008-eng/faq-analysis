@@ -250,8 +250,9 @@ router.get('/:taskId/agent-info', validateTaskId, async (req, res) => {
   }
 });
 
-// POST /api/tasks/:taskId/abort - 用户主动放弃任务
-// 语义：仅在 Web 平台标记状态为 aborted，不强制 kill OpenClaw 进程
+// POST /api/tasks/:taskId/abort - 用户主动放弃任务（需求 #2：用户主导取消）
+// 升级行为：除了标记 status=aborted + 释放槽位之外，
+// 还会尝试 SIGTERM 到 OpenClaw CLI 子进程（之前不杀进程，CLI 仍跑到结束）
 router.post('/:taskId/abort', validateTaskId, (req, res) => {
   try {
     const { taskId } = req.params;
@@ -261,22 +262,109 @@ router.post('/:taskId/abort', validateTaskId, (req, res) => {
       return res.status(400).json({ error: `任务状态为 ${meta.status}，无需放弃` });
     }
 
+    // 1. 尝试真正杀掉 OpenClaw CLI 子进程（lazy require 避免循环依赖）
+    let killResult = { aborted: false, reason: '未运行' };
+    try {
+      const openclawRunner = require('../services/openclawRunner');
+      killResult = openclawRunner.abortTask(taskId);
+    } catch (e) {
+      console.warn(`[abort] abortTask 失败（已忽略，继续标记状态）: ${e.message}`);
+    }
+
+    // 2. 标记 meta 状态
     fileManager.updateMeta(taskId, {
       status: 'aborted',
       failReason: '用户主动放弃任务',
-      completedAt: new Date().toISOString()
+      failCategory: 'user-aborted',
+      completedAt: new Date().toISOString(),
+      childKilled: killResult.aborted,
+      childKillReason: killResult.reason
     });
 
-    // 释放并发槽位
+    // 3. 释放并发槽位
     try {
       const queueManager = require('../services/queueManager');
       queueManager.fail(taskId);
     } catch (_) { /* 队列可能无此任务，忽略 */ }
 
-    res.json({ success: true, message: '任务已放弃' });
+    res.json({
+      success: true,
+      message: '任务已放弃',
+      childKilled: killResult.aborted,
+      detail: killResult.reason
+    });
   } catch (err) {
     console.error('Abort task error:', err);
     res.status(500).json({ success: false, error: 'Failed to abort task' });
+  }
+});
+
+// GET /api/tasks/:taskId/trajectory - 返回会话事件流（需求 #1：会话可见性）
+// 让用户能查看 agent 的所有会话内容：思考过程、执行步骤、tool 调用、中间结果
+router.get('/:taskId/trajectory', validateTaskId, (req, res) => {
+  try {
+    const { taskId } = req.params;
+    const meta = fileManager.getMeta(taskId);
+    if (!meta) return res.status(404).json({ error: '任务不存在' });
+    if (!meta.sessionKey) {
+      return res.status(400).json({ error: '任务尚未触发分析（无 sessionKey），无 trajectory' });
+    }
+
+    const fs = require('fs');
+    const path = require('path');
+    const trajectoryWatcher = require('../services/trajectoryWatcher');
+
+    // 反查对应 trajectory 文件路径
+    const homeDir = process.env.HOME || '/home/node';
+    const sessionsDir = path.join(homeDir, '.openclaw', 'agents', meta.agentId || 'faq-analysis-v2', 'sessions');
+    const trajectoryPath = trajectoryWatcher.findTrajectoryBySessionKey(sessionsDir, meta.sessionKey);
+
+    if (!trajectoryPath) {
+      return res.json({
+        success: true,
+        taskId,
+        sessionKey: meta.sessionKey,
+        events: [],
+        eventCount: 0,
+        message: 'trajectory 文件尚未生成（agent 可能仍在初始化）'
+      });
+    }
+
+    // 读取并解析事件流
+    // 性能保护：默认仅返回最后 N 条；? full=1 返回全部
+    const full = req.query && req.query.full === '1';
+    const limit = parseInt(req.query && req.query.limit) || (full ? Infinity : 500);
+
+    const text = fs.readFileSync(trajectoryPath, 'utf8');
+    const lines = text.split('\n');
+    const events = [];
+    for (const line of lines) {
+      if (!line || !line.trim()) continue;
+      try {
+        events.push(JSON.parse(line));
+      } catch (_) {
+        // 容错：跳过不能解析的行
+      }
+    }
+
+    // 取最后 N 条（保留时序）
+    const tail = events.length > limit ? events.slice(-limit) : events;
+    const summary = trajectoryWatcher.summarizeFile(trajectoryPath);
+
+    res.json({
+      success: true,
+      taskId,
+      sessionKey: meta.sessionKey,
+      trajectoryPath,
+      eventCount: events.length,
+      returnedCount: tail.length,
+      truncated: events.length > tail.length,
+      terminal: summary.terminal,
+      events: tail
+    });
+  } catch (err) {
+    console.error('Get trajectory error:', err);
+    res.status(500).json({ success: false, error: 'Failed to read trajectory: ' + err.message });
   }
 });
 

@@ -1,9 +1,10 @@
 'use strict';
 
-const { execFile } = require('child_process');
+const { execFile, spawn } = require('child_process');
 const { promisify } = require('util');
 const path = require('path');
 const fs = require('fs');
+const crypto = require('crypto');
 const fileManager = require('./fileManager');
 const configManager = require('./configManager');
 const config = require('../utils/config');
@@ -22,6 +23,10 @@ const ENABLE_TRAJECTORY_WATCHER = process.env.ENABLE_TRAJECTORY_WATCHER !== 'fal
 // 容器内默认: /home/node/.openclaw/agents/<agentId>/sessions/
 const TRAJECTORY_BASE_DIR = process.env.OPENCLAW_AGENTS_DIR
   || (process.env.HOME ? path.join(process.env.HOME, '.openclaw', 'agents') : '/home/node/.openclaw/agents');
+
+// 子进程注册表：taskId → { child, sessionKey, agentId, startedAt }
+// 用途：用户主动取消任务时定位并 SIGTERM 对应子进程
+const _runningChildren = new Map();
 
 /**
  * 统一封装：所有 openclaw CLI 调用
@@ -232,6 +237,120 @@ function cleanupWatcher(watcherHandle, watcherStartPoll) {
 }
 
 /**
+ * 用 spawn 启动 CLI 子进程，并把 child 实例注册到 _runningChildren
+ * 这样 abortTask(taskId) 才能通过 SIGTERM 真正终止子进程（需求 #2）
+ *
+ * @returns {Promise<{stdout, stderr, userAborted}>}
+ *   userAborted=true 时表示是用户通过 abortTask 触发的，不应作为错误处理
+ */
+function runCliAndRegister({ cmd, args, taskId, agentId, sessionKey }) {
+  return new Promise((resolve, reject) => {
+    let stdout = '';
+    let stderr = '';
+    const MAX_BUFFER = 50 * 1024 * 1024; // 50MB
+    let bufferOverflow = false;
+
+    const child = spawn(cmd, args, { encoding: 'utf-8' });
+    _runningChildren.set(taskId, {
+      child,
+      sessionKey,
+      agentId,
+      startedAt: Date.now(),
+      userAborted: false
+    });
+
+    child.stdout && child.stdout.on('data', (chunk) => {
+      if (bufferOverflow) return;
+      stdout += chunk.toString('utf-8');
+      if (stdout.length > MAX_BUFFER) bufferOverflow = true;
+    });
+    child.stderr && child.stderr.on('data', (chunk) => {
+      if (bufferOverflow) return;
+      stderr += chunk.toString('utf-8');
+      if (stderr.length > MAX_BUFFER) bufferOverflow = true;
+    });
+
+    child.on('error', (err) => {
+      _runningChildren.delete(taskId);
+      reject(err);
+    });
+
+    child.on('close', (code, signal) => {
+      const entry = _runningChildren.get(taskId);
+      const wasUserAborted = entry && entry.userAborted;
+      _runningChildren.delete(taskId);
+      if (wasUserAborted) {
+        // 用户主动取消：返回 userAborted 标志，runAnalysis 不当错误处理
+        resolve({ stdout, stderr, userAborted: true });
+        return;
+      }
+      if (code === 0) {
+        resolve({ stdout, stderr, userAborted: false });
+      } else {
+        const err = new Error(`CLI exited with code ${code} signal ${signal}`);
+        err.status = code;
+        err.signal = signal;
+        err.killed = !!signal;
+        err.stdout = stdout;
+        err.stderr = stderr;
+        reject(err);
+      }
+    });
+  });
+}
+
+/**
+ * 用户主动取消任务（需求 #2）
+ * 真正向 OpenClaw CLI 子进程发 SIGTERM；上层 abort 路由调用此函数
+ *
+ * @param {string} taskId
+ * @returns {{aborted: boolean, reason: string}}
+ *   aborted=true: 找到子进程并已发送 SIGTERM
+ *   aborted=false: 没找到子进程（可能已结束或 abort 接口被多次点击）
+ */
+function abortTask(taskId) {
+  const entry = _runningChildren.get(taskId);
+  if (!entry) {
+    return { aborted: false, reason: '未找到运行中的子进程（可能已结束）' };
+  }
+  try {
+    entry.userAborted = true;
+    entry.child.kill('SIGTERM');
+    console.log(`${LOG_PREFIX} 任务 ${taskId}: 已发送 SIGTERM 到子进程 PID=${entry.child.pid}`);
+    // 5 秒后若仍未退出，发 SIGKILL
+    setTimeout(() => {
+      if (_runningChildren.has(taskId)) {
+        try {
+          entry.child.kill('SIGKILL');
+          console.warn(`${LOG_PREFIX} 任务 ${taskId}: SIGTERM 后 5s 仍存活，已发送 SIGKILL`);
+        } catch (_) {}
+      }
+    }, 5000);
+    return { aborted: true, reason: 'SIGTERM 已发送' };
+  } catch (e) {
+    return { aborted: false, reason: `kill 失败: ${e.message}` };
+  }
+}
+
+/**
+ * 暴露给路由：查询当前正在运行的任务列表（调试 + 健康检查用）
+ */
+function listRunningTasks() {
+  const out = [];
+  for (const [taskId, entry] of _runningChildren.entries()) {
+    out.push({
+      taskId,
+      sessionKey: entry.sessionKey,
+      agentId: entry.agentId,
+      pid: entry.child.pid,
+      startedAt: new Date(entry.startedAt).toISOString(),
+      elapsedSec: Math.round((Date.now() - entry.startedAt) / 1000)
+    });
+  }
+  return out;
+}
+
+/**
  * 检测系统是否有 timeout 命令可用（macOS 开发环境可能没有）
  */
 let _hasTimeout = null;
@@ -280,15 +399,9 @@ function buildCommand(taskId, agentConfig, sessionKey) {
     '--timeout', String(agentConfig.timeout || 600)
   ];
 
-  // 如果系统有 timeout 命令，包裹一层系统级超时保护
-  if (hasTimeoutCommand()) {
-    const systemTimeout = (agentConfig.timeout || 600) + 60;
-    const cmd = 'timeout';
-    const args = ['-k', '60', String(systemTimeout), 'openclaw', ...openclawArgs];
-    return { cmd, args };
-  }
-
-  // macOS 等无 timeout 命令的环境，直接调用 openclaw
+  // 需求 #5：移除外层 timeout 命令包裹（之前会强制 SIGTERM/SIGKILL 并标 status=failed）
+  // 现在只依赖 OpenClaw CLI 自己的 --timeout 参数（agent 会在超时时优雅返回 status=error）
+  // 用户主动取消改由 abortTask() 通过 _runningChildren 注册表 SIGTERM
   return { cmd: 'openclaw', args: openclawArgs };
 }
 
@@ -343,8 +456,11 @@ async function runAnalysis(taskId, agentId) {
       }
     }
 
-    // 生成唯一 session key，避免复用旧 session 上下文导致分析污染
-    const sessionKey = `faq:${taskId}:${Date.now()}`;
+    // 生成全局唯一 session key（需求 #3：每次执行必然新起 OpenClaw 会话，避免复用旧上下文）
+    // OpenClaw 没有 --new-session 这种 flag，会话语义完全由 --session-key 取值决定：
+    //   传入新 key → Gateway 新建 session；传入旧 key → resume
+    // Date.now() 在毫秒级冲突场景（批量重试同 taskId）下可能不够唯一，加 UUID 兜底
+    const sessionKey = `faq:${taskId}:${Date.now()}-${crypto.randomUUID().slice(0, 8)}`;
 
     // 更新状态为 analyzing（清除旧的失败原因）
     fileManager.updateMeta(taskId, {
@@ -424,65 +540,55 @@ async function runAnalysis(taskId, agentId) {
       }, pollIntervalMs);
     }
 
-    // 执行 CLI
+    // 执行 CLI（用 spawn 而非 execFile，便于注册子进程实例供 abortTask 使用）
+    // 需求 #2：用户主导取消任务 → abortTask(taskId) 通过 _runningChildren 找到 child 并 SIGTERM
     let stdout, stderr;
     try {
-      // 直接调用 openclaw 时走 helper；timeout 包裹时保留 execFileAsync
-      const result = cmd === 'openclaw'
-        ? await openclawExec(args, { timeout: 0 }) // 由外层 timeout 命令控制
-        : await execFileAsync(cmd, args, {
-            encoding: 'utf-8',
-            maxBuffer: 50 * 1024 * 1024, // 50MB buffer
-            timeout: 0 // 由外层 timeout 命令控制
-          });
-      stdout = result.stdout;
-      stderr = result.stderr;
+      const cliResult = await runCliAndRegister({ cmd, args, taskId, agentId, sessionKey });
+      stdout = cliResult.stdout;
+      stderr = cliResult.stderr;
+      // userAborted 短路：用户主动取消时，直接释放槽位（meta 已被 abort 路由改为 aborted）
+      if (cliResult.userAborted) {
+        console.log(`${LOG_PREFIX} 任务 ${taskId}: 用户主动取消，跳过后续处理`);
+        cleanupWatcher(watcherHandle, watcherStartPoll);
+        queueManager.fail(taskId);
+        return;
+      }
     } catch (execErr) {
-      // execFile 错误：包含 exit code 非 0 的情况
       const exitCode = execErr.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'
         ? -1
         : (execErr.killed ? 137 : (execErr.status ?? execErr.code ?? -1));
 
-      // 系统级超时 SIGTERM (exit code 124)
+      // ============================================
+      // 需求 #5：移除自动超时/失败的 status 修改
+      // 历史行为：exit 124/137/非零 → 强制 status='failed'
+      // 新行为：仅写 failReason / failCategory，保持 status=analyzing
+      //         由用户在 UI 决定是否点"放弃"或重试
+      // 例外：兜底 catch 仍记录但不再自动 status='failed'
+      // ============================================
+      let failReason;
+      let failCategory;
       if (exitCode === 124) {
-        const reason = '分析超时（系统级TERM）';
-        console.error(`${LOG_PREFIX} ${reason}，任务 ${taskId}`);
-        fileManager.updateMeta(taskId, {
-          status: 'failed',
-          failReason: reason,
-          completedAt: new Date().toISOString(),
-          duration: Math.round((Date.now() - startTime) / 1000)
-        });
-        queueManager.fail(taskId);
-        return;
+        failReason = 'OpenClaw 进程系统级 SIGTERM 退出（CLI 包装超时），由用户决定是否放弃';
+        failCategory = 'cli-timeout-term';
+      } else if (exitCode === 137) {
+        failReason = 'OpenClaw 进程系统级 SIGKILL 退出（CLI 包装超时），由用户决定是否放弃';
+        failCategory = 'cli-timeout-kill';
+      } else {
+        const errMsg = (execErr.stderr || execErr.message || '').trim();
+        failReason = errMsg
+          ? `Agent 执行失败 (exit ${exitCode}): ${errMsg.slice(0, 200)}`
+          : `分析执行失败 (exit ${exitCode})`;
+        failCategory = 'cli-error';
       }
-
-      // 系统级超时 SIGKILL (exit code 137)
-      if (exitCode === 137) {
-        const reason = '分析超时（系统级KILL）';
-        console.error(`${LOG_PREFIX} ${reason}，任务 ${taskId}`);
-        fileManager.updateMeta(taskId, {
-          status: 'failed',
-          failReason: reason,
-          completedAt: new Date().toISOString(),
-          duration: Math.round((Date.now() - startTime) / 1000)
-        });
-        queueManager.fail(taskId);
-        return;
-      }
-
-      // 其他非零退出码
-      const errMsg = (execErr.stderr || execErr.message || '').trim();
-      console.error(`${LOG_PREFIX} Agent执行失败，任务 ${taskId}，exitCode=${exitCode}，详情: ${errMsg.slice(0, 500)}`);
-      const failReason = errMsg
-        ? `Agent执行失败 (exit ${exitCode}): ${errMsg.slice(0, 200)}`
-        : `分析执行失败 (exit ${exitCode})，请重试`;
+      console.warn(`${LOG_PREFIX} 任务 ${taskId}: ${failReason}（保持 analyzing，等待用户决策）`);
       fileManager.updateMeta(taskId, {
-        status: 'failed',
         failReason,
-        completedAt: new Date().toISOString(),
-        duration: Math.round((Date.now() - startTime) / 1000)
+        failCategory,
+        cliExitCode: exitCode
+        // 注意：故意不改 status；用户可主动 /abort 或 /trigger 重试
       });
+      cleanupWatcher(watcherHandle, watcherStartPoll);
       queueManager.fail(taskId);
       return;
     }
@@ -492,31 +598,33 @@ async function runAnalysis(taskId, agentId) {
     try {
       json = JSON.parse(stdout);
     } catch (parseErr) {
-      const reason = 'CLI输出格式异常';
-      console.error(`${LOG_PREFIX} ${reason}，任务 ${taskId}: ${parseErr.message}`);
-      console.error(`${LOG_PREFIX} stdout 前500字符: ${(stdout || '').slice(0, 500)}`);
+      // 需求 #5：JSON 解析失败不再自动 status='failed'，仅写诊断字段，由用户决策
+      const reason = 'CLI 输出 JSON 解析失败（OpenClaw 异常退出或返回非 JSON 内容），由用户决定是否放弃';
+      console.warn(`${LOG_PREFIX} ${reason}，任务 ${taskId}: ${parseErr.message}`);
+      console.warn(`${LOG_PREFIX} stdout 前500字符: ${(stdout || '').slice(0, 500)}`);
       fileManager.updateMeta(taskId, {
-        status: 'failed',
         failReason: reason,
-        completedAt: new Date().toISOString(),
-        duration: Math.round((Date.now() - startTime) / 1000)
+        failCategory: 'cli-parse-error',
+        cliRawStdout: (stdout || '').slice(0, 2000)
       });
+      cleanupWatcher(watcherHandle, watcherStartPoll);
       queueManager.fail(taskId);
       return;
     }
 
     // 检查 Agent 返回状态
     if (json.status !== 'ok') {
-      console.error(`${LOG_PREFIX} Agent返回错误，任务 ${taskId}: ${json.error || JSON.stringify(json.status)}`);
+      // 需求 #5：Agent 返回 status≠ok 不再自动 status='failed'
+      console.warn(`${LOG_PREFIX} Agent 返回非 ok 状态，任务 ${taskId}: ${json.error || JSON.stringify(json.status)}（保持 analyzing，等待用户决策）`);
       const failReason = json.error
-        ? `Agent返回错误: ${String(json.error).slice(0, 300)}`
-        : `Agent返回异常状态: ${JSON.stringify(json.status)}`;
+        ? `Agent 返回错误: ${String(json.error).slice(0, 300)}（由用户决定是否放弃）`
+        : `Agent 返回异常状态: ${JSON.stringify(json.status)}（由用户决定是否放弃）`;
       fileManager.updateMeta(taskId, {
-        status: 'failed',
         failReason,
-        completedAt: new Date().toISOString(),
-        duration: Math.round((Date.now() - startTime) / 1000)
+        failCategory: 'agent-error-status',
+        agentReturnStatus: json.status
       });
+      cleanupWatcher(watcherHandle, watcherStartPoll);
       queueManager.fail(taskId);
       return;
     }
@@ -620,5 +728,7 @@ module.exports = {
   runAnalysis,
   buildCommand,
   nudgeAgent,
-  openclawExec
+  openclawExec,
+  abortTask,
+  listRunningTasks
 };

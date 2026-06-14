@@ -158,8 +158,10 @@ async function restoreQueue() {
       if (task.status === 'queued') {
         queuedTasks.push({ taskId: task.id, agentId: task.agentId });
       } else if (task.status === 'analyzing') {
-        // 重启恢复：仅当三件套完整时才标 completed，否则标 failed
-        // 注意：checkOutput().complete 是严格判定（必需的三个文件都在），避免不完整产物被误判成功
+        // 重启恢复策略（需求 #5：移除自动 status='failed'）：
+        //   - 三件套完整 → 标 completed（确实跑完了）
+        //   - 否则 → 仅写 failReason / failCategory，保持 status=analyzing
+        //     由用户在 UI 主动决定"放弃"或"重试"
         const output = fileManager.checkOutput(task.id);
         if (output.complete) {
           fileManager.updateMeta(task.id, {
@@ -169,13 +171,14 @@ async function restoreQueue() {
           console.log(`[Server] 重启恢复: 任务 ${task.id} 已有完整输出，标记为 completed`);
         } else {
           const reason = output.hasOutput
-            ? `服务重启，agent 进程已终止，产物不完整（缺 ${output.missing.join(', ')}），请重新触发分析`
-            : '服务重启，agent 进程已终止，请重新触发分析';
+            ? `服务重启，agent 进程已终止，产物不完整（缺 ${output.missing.join(', ')}），请用户决定是否放弃或重试`
+            : '服务重启，agent 进程已终止，请用户决定是否放弃或重试';
           fileManager.updateMeta(task.id, {
-            status: 'failed',
-            failReason: reason
+            failReason: reason,
+            failCategory: 'restart-recovery'
+            // 故意不写 status：保持 analyzing 让用户决策
           });
-          console.log(`[Server] 重启恢复: 任务 ${task.id} ${output.hasOutput ? '产物不完整' : '无输出'}，标记为 failed`);
+          console.log(`[Server] 重启恢复: 任务 ${task.id} ${output.hasOutput ? '产物不完整' : '无输出'}，保持 analyzing 等待用户决策`);
         }
       }
     }

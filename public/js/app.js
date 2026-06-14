@@ -743,12 +743,16 @@ document.addEventListener('alpine:init', () => {
     // 放弃任务：标记为 aborted
     async abortTask() {
       if (!this.currentTask) return;
-      if (!confirm('确定要放弃此任务吗？放弃后无法恢复。')) return;
+      if (!confirm('确定要放弃此任务吗？将向 OpenClaw 子进程发送 SIGTERM 终止。')) return;
       try {
         const res = await this.apiFetch(`/api/tasks/${this.currentTask.id}/abort`, { method: 'POST' });
         const data = await res.json();
         if (data.success) {
-          this._showToast('任务已放弃', 'success');
+          // 升级提示：明确告诉用户子进程是否真的被杀
+          const detail = data.childKilled
+            ? '任务已放弃（子进程已终止）'
+            : `任务已放弃（${data.detail || '子进程未运行'}）`;
+          this._showToast(detail, 'success');
           this.showAgentInfoModal = false;
           await this.loadTasks();
           await this.selectTask(this.currentTask.id);
@@ -757,6 +761,66 @@ document.addEventListener('alpine:init', () => {
         }
       } catch (e) {
         this._showToast('放弃失败: ' + e.message, 'error');
+      }
+    },
+
+    // 加载 trajectory 事件流（需求 #1：会话可见性）
+    // 让用户能查看 agent 的所有会话内容：思考过程、tool 调用、中间结果
+    trajectoryEvents: [],
+    trajectoryLoading: false,
+    trajectoryFull: false,
+    showTrajectoryModal: false,
+    async loadTrajectory(full = false) {
+      if (!this.currentTask) return;
+      this.trajectoryLoading = true;
+      try {
+        const url = `/api/tasks/${this.currentTask.id}/trajectory${full ? '?full=1' : ''}`;
+        const res = await this.apiFetch(url);
+        const data = await res.json();
+        if (data.success) {
+          this.trajectoryEvents = data.events || [];
+          this.trajectoryFull = full;
+          this.showTrajectoryModal = true;
+          if (this.trajectoryEvents.length === 0) {
+            this._showToast(data.message || 'trajectory 暂无事件', 'info');
+          }
+        } else {
+          this._showToast('加载会话失败: ' + (data.error || '未知错误'), 'error');
+        }
+      } catch (e) {
+        this._showToast('加载会话失败: ' + e.message, 'error');
+      } finally {
+        this.trajectoryLoading = false;
+      }
+    },
+
+    // 格式化 trajectory 事件用于人类阅读
+    formatTrajectoryEvent(evt) {
+      if (!evt || !evt.type) return '';
+      const ts = evt.ts ? new Date(evt.ts).toLocaleTimeString('zh-CN') : '';
+      const head = `[${ts}] ${evt.type}`;
+      try {
+        if (evt.type === 'session.started') return `${head}  开始会话`;
+        if (evt.type === 'session.ended') {
+          const status = evt.data && evt.data.status;
+          const term = evt.data && evt.data.terminalError;
+          return `${head}  ${status}${term ? ` / ${term}` : ''}`;
+        }
+        if (evt.type === 'model.completed') {
+          const msgs = (evt.data && evt.data.messagesSnapshot) || [];
+          const lastAsst = [...msgs].reverse().find(m => m && m.role === 'assistant');
+          const stop = lastAsst && lastAsst.stopReason;
+          const txts = (evt.data && evt.data.assistantTexts) || [];
+          const preview = (txts[0] || '').slice(0, 200);
+          return `${head}  stopReason=${stop || '?'}\n  ${preview ? '➤ ' + preview : '(no assistant text)'}`;
+        }
+        if (evt.type === 'prompt.submitted') {
+          const msg = (evt.data && evt.data.userMessage) || '';
+          return `${head}  ${msg.slice(0, 200)}`;
+        }
+        return head;
+      } catch (e) {
+        return head;
       }
     },
 

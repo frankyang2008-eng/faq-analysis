@@ -784,8 +784,39 @@
           </template>
         </div>
         <div class="p-4 flex gap-2 justify-end" style="background: var(--apple-bg-tertiary); border-top: 1px solid var(--apple-border);">
+          <button @click="loadTrajectory(false)" class="btn-secondary text-sm">查看会话内容</button>
           <button @click="continueTask()" class="btn-secondary text-sm">继续运行</button>
           <button @click="abortTask()" :disabled="agentInfo && (agentInfo.status !== 'analyzing' && agentInfo.status !== 'queued')" class="btn-primary text-sm" style="background: var(--apple-red); border-color: var(--apple-red);">放弃任务</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== 会话事件流弹窗（需求 #1：会话可见性） ==================== -->
+    <div x-show="showTrajectoryModal" x-cloak class="fixed inset-0 z-50 flex items-center justify-center p-4"
+         style="background: rgba(0,0,0,0.5);" @click.self="showTrajectoryModal = false">
+      <div class="w-full max-w-4xl max-h-[85vh] rounded-xl shadow-2xl overflow-hidden flex flex-col" style="background: var(--apple-bg);">
+        <div class="p-4 flex items-center justify-between" style="background: var(--apple-bg-tertiary); border-bottom: 1px solid var(--apple-border);">
+          <div>
+            <h3 class="text-base font-semibold">Agent 会话内容</h3>
+            <p class="text-xs mt-1" style="color: var(--apple-text-secondary);">
+              共 <span x-text="trajectoryEvents.length"></span> 条事件
+              <span x-show="!trajectoryFull">（仅显示最后 500 条）</span>
+            </p>
+          </div>
+          <div class="flex gap-2">
+            <button x-show="!trajectoryFull && trajectoryEvents.length >= 500" @click="loadTrajectory(true)" :disabled="trajectoryLoading" class="btn-secondary text-xs">查看完整</button>
+            <button @click="showTrajectoryModal = false" class="btn-secondary text-xs">关闭</button>
+          </div>
+        </div>
+        <div class="flex-1 overflow-auto p-4" style="background: var(--apple-bg-secondary);">
+          <template x-if="trajectoryEvents.length === 0">
+            <div class="text-center py-8 text-sm" style="color: var(--apple-text-secondary);">暂无事件</div>
+          </template>
+          <template x-for="(evt, idx) in trajectoryEvents" :key="idx">
+            <pre class="text-xs mb-2 p-2 rounded font-mono whitespace-pre-wrap break-all"
+                 style="background: var(--apple-bg); border: 1px solid var(--apple-border);"
+                 x-text="formatTrajectoryEvent(evt)"></pre>
+          </template>
         </div>
       </div>
     </div>
