@@ -20,6 +20,13 @@
   --apple-text-primary: #1D1D1F;
   --apple-text-secondary: #86868B;
   --apple-text-tertiary: #AEAEB2;
+  /* 弹窗 / 卡片背景层级 - 与现有 --apple-gray-* 系列协调 */
+  /* 之前 HTML 多处引用 --apple-bg / --apple-bg-secondary / --apple-bg-tertiary / --apple-border
+     但这些变量从未在 :root 定义 -> 浏览器 fallback 为 unset -> 弹窗呈现透明 */
+  --apple-bg: #FFFFFF;
+  --apple-bg-secondary: #FAFAFC;
+  --apple-bg-tertiary: #F5F5F7;
+  --apple-border: #E5E5EA;
   --sidebar-width: 260px;
   --header-height: 64px;
   --radius-sm: 6px;
