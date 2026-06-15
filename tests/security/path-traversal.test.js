@@ -81,29 +81,28 @@ describe('Path Traversal Security', () => {
   });
 
   describe('FileManager getOutputContent', () => {
-    test('blocks ../ path traversal in filename', () => {
+    test('blocks ../ path traversal in filename', async () => {
       const fileManager = require('../../src/services/fileManager');
-      expect(() => {
-        fileManager.getOutputContent(validTaskId, '../meta.json');
-      }).toThrow('path traversal');
+      await expect(
+        fileManager.getOutputContent(validTaskId, '../meta.json')
+      ).rejects.toThrow('path traversal');
     });
 
-    test('blocks access to directories', () => {
+    test('blocks access to directories', async () => {
       const fileManager = require('../../src/services/fileManager');
-      // Create a subdirectory inside output
       const subdir = path.join(tempDir, validTaskId, 'output', 'subdir');
       fs.mkdirSync(subdir, { recursive: true });
       
-      expect(() => {
-        fileManager.getOutputContent(validTaskId, 'subdir');
-      }).toThrow();
+      await expect(
+        fileManager.getOutputContent(validTaskId, 'subdir')
+      ).rejects.toThrow();
     });
 
-    test('rejects invalid taskId format', () => {
+    test('rejects invalid taskId format', async () => {
       const fileManager = require('../../src/services/fileManager');
-      expect(() => {
-        fileManager.getOutputContent('../../etc', 'passwd');
-      }).toThrow('Invalid taskId format');
+      await expect(
+        fileManager.getOutputContent('../../etc', 'passwd')
+      ).rejects.toThrow('Invalid taskId format');
     });
   });
 });

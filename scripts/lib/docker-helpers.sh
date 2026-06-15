@@ -8,6 +8,51 @@
 #
 # 提供能力：
 #   - 容器查询（is_running / get_health / get_image / wait_healthy）
+#   - 容器用户检测（get_container_uid / get_container_gid）
+#
+# 环境变量：
+#   FAQ_V2_CONTAINER_UID  - 覆盖自动检测的容器用户 uid（默认自动从 Dockerfile 读取）
+#   FAQ_V2_CONTAINER_GID  - 覆盖自动检测的容器用户 gid
+# =============================================================================
+
+# 自动检测容器用户 uid/gid（从 Dockerfile 读取 USER 行）
+_detect_container_uid() {
+    if [ -n "${FAQ_V2_CONTAINER_UID:-}" ]; then
+        echo "$FAQ_V2_CONTAINER_UID"
+        return
+    fi
+    local dockerfile="${PROJECT_DIR:-.}/Dockerfile.v2"
+    if [ -f "$dockerfile" ]; then
+        local user_line
+        user_line=$(grep -E '^USER ' "$dockerfile" | tail -1 | awk '{print $2}')
+        if [ -n "$user_line" ] && command -v id >/dev/null 2>&1; then
+            id -u "$user_line" 2>/dev/null || echo "1000"
+        else
+            echo "1000"
+        fi
+    else
+        echo "1000"
+    fi
+}
+
+_detect_container_gid() {
+    if [ -n "${FAQ_V2_CONTAINER_GID:-}" ]; then
+        echo "$FAQ_V2_CONTAINER_GID"
+        return
+    fi
+    local dockerfile="${PROJECT_DIR:-.}/Dockerfile.v2"
+    if [ -f "$dockerfile" ]; then
+        local user_line
+        user_line=$(grep -E '^USER ' "$dockerfile" | tail -1 | awk '{print $2}')
+        if [ -n "$user_line" ] && command -v id >/dev/null 2>&1; then
+            id -g "$user_line" 2>/dev/null || echo "1000"
+        else
+            echo "1000"
+        fi
+    else
+        echo "1000"
+    fi
+}
 #   - 镜像操作（exists / get_id / tag）
 #   - 数据卷备份/恢复（tar 封装）
 #   - compose 操作（封装常用命令）
@@ -171,7 +216,11 @@ restore_data_volumes() {
         rm -rf "$PROJECT_DIR/openclaw-data" 2>>"$LOG_FILE"
         tar -xzf "$backup_dir/openclaw-data.tgz" -C "$PROJECT_DIR" 2>>"$LOG_FILE" \
             || die "openclaw-data 恢复失败"
-        chown -R 1000:1000 "$PROJECT_DIR/openclaw-data" 2>>"$LOG_FILE" || warn "chown openclaw-data 失败（容器内 node 用户可能读不了）"
+        local container_uid
+        local container_gid
+        container_uid=$(_detect_container_uid)
+        container_gid=$(_detect_container_gid)
+        chown -R "${container_uid}:${container_gid}" "$PROJECT_DIR/openclaw-data" 2>>"$LOG_FILE" || warn "chown openclaw-data 失败（容器内用户可能读不了）"
     fi
 
     if [ -f "$backup_dir/tasks.tgz" ]; then
@@ -179,7 +228,11 @@ restore_data_volumes() {
         rm -rf "$PROJECT_DIR/tasks" 2>>"$LOG_FILE"
         tar -xzf "$backup_dir/tasks.tgz" -C "$PROJECT_DIR" 2>>"$LOG_FILE" \
             || die "tasks 恢复失败"
-        chown -R 1000:1000 "$PROJECT_DIR/tasks" 2>>"$LOG_FILE" || warn "chown tasks 失败"
+        local container_uid2
+        local container_gid2
+        container_uid2=$(_detect_container_uid)
+        container_gid2=$(_detect_container_gid)
+        chown -R "${container_uid2}:${container_gid2}" "$PROJECT_DIR/tasks" 2>>"$LOG_FILE" || warn "chown tasks 失败"
     fi
 
     if [ -f "$backup_dir/data.tgz" ]; then

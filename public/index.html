@@ -440,7 +440,7 @@
 
               <!-- Tab 栏 -->
               <div class="detail-tabs">
-                <button class="detail-tab" :class="{'active': detailTab === 'result'}" @click="detailTab = 'result'">分析结果</button>
+                <button class="detail-tab" :class="{'active': detailTab === 'result'}" @click="switchToResultTab()">分析结果</button>
                 <button class="detail-tab live-session-tab" :class="{'active': detailTab === 'session'}" @click="switchToSessionTab()">
                   <span class="live-dot"></span>
                   <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -499,6 +499,65 @@
 
                   <!-- 已完成：显示结果 -->
                   <div x-show="currentTask && currentTask.status === 'completed'">
+                    <!-- 评分仪表盘 -->
+                    <div x-show="scoreSummary" class="score-dashboard">
+                      <div class="score-dashboard-header">
+                        <div class="score-dashboard-title">
+                          <svg class="score-dashboard-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"/>
+                          </svg>
+                          <span>评分统计</span>
+                        </div>
+                        <div class="score-dashboard-meta">
+                          <span class="score-meta-badge" x-text="'共 ' + scoreSummary.total_questions + ' 题'"></span>
+                          <span class="score-meta-badge score-meta-pass" x-text="'通过率 ' + (scoreSummary.pass_rate != null ? (scoreSummary.pass_rate * 100).toFixed(1) + '%' : '—')"></span>
+                          <span class="score-meta-badge score-meta-usable" x-show="scoreSummary.usable_rate != null" x-text="'可用率 ' + (scoreSummary.usable_rate * 100).toFixed(1) + '%'"></span>
+                        </div>
+                      </div>
+
+                      <!-- 环形图 -->
+                      <div class="score-donuts">
+                        <template x-for="s in [1, 2, 3]" :key="s">
+                          <div class="score-donut-card">
+                            <svg class="score-donut" viewBox="0 0 100 100">
+                              <circle class="donut-track" cx="50" cy="50" r="42" fill="none" stroke="rgba(0,0,0,0.06)" stroke-width="8"/>
+                              <circle class="donut-fill" cx="50" cy="50" r="42" fill="none"
+                                      :stroke="scoreColor(s)" stroke-width="8" stroke-linecap="round"
+                                      :stroke-dasharray="scoreDonutDasharray(s)"
+                                      transform="rotate(-90 50 50)"
+                                      style="transition: stroke-dasharray 1.2s cubic-bezier(0.4, 0, 0.2, 1)"/>
+                            </svg>
+                            <div class="score-donut-center">
+                              <span class="donut-pct" :style="{ color: scoreColor(s) }" x-text="scorePercent(s) + '%'"></span>
+                              <span class="donut-count" x-text="(scoreSummary.score_distribution || {})['score_' + s] || 0"></span>
+                            </div>
+                            <div class="score-donut-label">
+                              <span class="donut-score-name" :style="{ color: scoreColor(s) }" x-text="'Score ' + s"></span>
+                              <span class="donut-score-desc" x-text="scoreLabel(s)"></span>
+                            </div>
+                          </div>
+                        </template>
+                      </div>
+
+                      <!-- 进度条汇总 -->
+                      <div class="score-bar-stack">
+                        <template x-for="s in [1, 2, 3]" :key="s">
+                          <div class="score-bar-row">
+                            <div class="score-bar-label">
+                              <span class="score-bar-dot" :style="{ background: scoreColor(s) }"></span>
+                              <span class="score-bar-name" x-text="'Score ' + s"></span>
+                            </div>
+                            <div class="score-bar-track">
+                              <div class="score-bar-fill"
+                                   :style="{ width: scorePercent(s) + '%', background: scoreColor(s) }"
+                                   style="transition: width 1.2s cubic-bezier(0.4, 0, 0.2, 1)"></div>
+                            </div>
+                            <span class="score-bar-num" x-text="(scoreSummary.score_distribution || {})['score_' + s] || 0"></span>
+                          </div>
+                        </template>
+                      </div>
+                    </div>
+
                     <!-- 文件预览按钮组 - 右上角 -->
                     <div x-show="outputFiles.length > 0" class="flex justify-end gap-2 mb-4">
                       <template x-for="file in outputFiles" :key="file">

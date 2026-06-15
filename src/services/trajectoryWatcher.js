@@ -1,5 +1,7 @@
 'use strict';
 
+const log = require('../utils/logger').createLogger('trajectoryWatcher');
+
 /**
  * TrajectoryWatcher — 旁路消费 OpenClaw trajectory.jsonl 事件流
  *
@@ -146,7 +148,7 @@ function watch({ trajectoryPath, taskId = '', maxWatchMs = DEFAULT_MAX_WATCH_MS 
   // 安全网：超过最大监听时长强制关闭
   safetyTimer = setTimeout(() => {
     if (!closed) {
-      console.warn(`${LOG_PREFIX} ${tag} 超过最长监听时长 ${maxWatchMs}ms，强制关闭`);
+      log.warn(`${LOG_PREFIX} ${tag} 超过最长监听时长 ${maxWatchMs}ms，强制关闭`);
       close('max-watch-timeout');
     }
   }, maxWatchMs);

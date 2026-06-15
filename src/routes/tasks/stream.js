@@ -1,0 +1,129 @@
+'use strict';
+
+const express = require('express');
+const path = require('path');
+const fs = require('fs');
+const fileManager = require('../../services/fileManager');
+const { validateTaskId } = require('../../middleware/validate');
+const trajectoryWatcher = require('../../services/trajectoryWatcher');
+const log = require('../../utils/logger').createLogger('tasks:stream');
+
+const router = express.Router();
+
+const TRAJECTORY_BASE_DIR = process.env.OPENCLAW_AGENTS_DIR
+  || (process.env.HOME ? path.join(process.env.HOME, '.openclaw', 'agents') : '/home/node/.openclaw/agents');
+
+router.get('/:taskId/stream', validateTaskId, async (req, res) => {
+  if (req.query && req.query.apiKey) {
+    delete req.query.apiKey;
+  }
+  try {
+    const { taskId } = req.params;
+    const meta = await fileManager.getMeta(taskId);
+    if (!meta) return res.status(404).json({ error: '任务不存在' });
+    if (!meta.sessionKey) {
+      return res.status(400).json({ error: '任务尚未触发分析（无 sessionKey）' });
+    }
+
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders && res.flushHeaders();
+
+    const sendEvent = (eventName, data) => {
+      try {
+        if (eventName) res.write(`event: ${eventName}\n`);
+        res.write(`data: ${JSON.stringify(data)}\n\n`);
+      } catch (_) { /* 连接已断开 */ }
+    };
+
+    sendEvent('connected', { taskId, sessionKey: meta.sessionKey, status: meta.status });
+
+    const sessionsDir = path.join(TRAJECTORY_BASE_DIR, meta.agentId || 'faq-analysis-v2', 'sessions');
+    const trajectoryPath = trajectoryWatcher.findTrajectoryBySessionKey(sessionsDir, meta.sessionKey);
+
+    let unsubscribe = null;
+    if (trajectoryPath && typeof trajectoryWatcher.subscribe === 'function') {
+      unsubscribe = trajectoryWatcher.subscribe(trajectoryPath, (event) => {
+        sendEvent('trajectory', event);
+      });
+    } else {
+      sendEvent('warning', { message: 'trajectory 文件尚未生成或不支持订阅' });
+    }
+
+    const heartbeat = setInterval(() => {
+      try { res.write(': heartbeat\n\n'); } catch (_) { /* ignore */ }
+    }, 15000);
+
+    req.on('close', () => {
+      clearInterval(heartbeat);
+      if (typeof unsubscribe === 'function') {
+        try { unsubscribe(); } catch (_) { /* ignore */ }
+      }
+    });
+  } catch (err) {
+    log.error('SSE stream error:', err);
+    try { res.status(500).end(); } catch (_) { /* ignore */ }
+  }
+});
+
+router.get('/:taskId/trajectory', validateTaskId, async (req, res) => {
+  try {
+    const { taskId } = req.params;
+    const meta = await fileManager.getMeta(taskId);
+    if (!meta) return res.status(404).json({ error: '任务不存在' });
+    if (!meta.sessionKey) {
+      return res.status(400).json({ error: '任务尚未触发分析（无 sessionKey），无 trajectory' });
+    }
+
+    const sessionsDir = path.join(TRAJECTORY_BASE_DIR, meta.agentId || 'faq-analysis-v2', 'sessions');
+    const trajectoryPath = trajectoryWatcher.findTrajectoryBySessionKey(sessionsDir, meta.sessionKey);
+
+    if (!trajectoryPath) {
+      return res.json({
+        success: true,
+        taskId,
+        sessionKey: meta.sessionKey,
+        events: [],
+        eventCount: 0,
+        message: 'trajectory 文件尚未生成（agent 可能仍在初始化）'
+      });
+    }
+
+    const full = req.query && req.query.full === '1';
+    const limit = parseInt(req.query && req.query.limit) || (full ? Infinity : 500);
+
+    const text = fs.readFileSync(trajectoryPath, 'utf8');
+    const lines = text.split('\n');
+    const events = [];
+    for (const line of lines) {
+      if (!line || !line.trim()) continue;
+      try {
+        events.push(JSON.parse(line));
+      } catch (_) {
+        // 容错：跳过不能解析的行
+      }
+    }
+
+    const tail = events.length > limit ? events.slice(-limit) : events;
+    const summary = trajectoryWatcher.summarizeFile(trajectoryPath);
+
+    res.json({
+      success: true,
+      taskId,
+      sessionKey: meta.sessionKey,
+      trajectoryPath,
+      eventCount: events.length,
+      returnedCount: tail.length,
+      truncated: events.length > tail.length,
+      terminal: summary.terminal,
+      events: tail
+    });
+  } catch (err) {
+    log.error('Get trajectory error:', err);
+    res.status(500).json({ success: false, error: 'Failed to read trajectory: ' + err.message });
+  }
+});
+
+module.exports = router;

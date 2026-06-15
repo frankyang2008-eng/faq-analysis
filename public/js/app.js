@@ -13,6 +13,7 @@ document.addEventListener('alpine:init', () => {
     currentTask: null,
     outputContent: '',
     outputFiles: [],
+    scoreSummary: null,
 
     // ===== 实时会话（SSE 聊天）状态 =====
     // chatMessages 单条结构: { role:'agent'|'user'|'system'|'tool', roleLabel, avatar, time, html, key }
@@ -448,11 +449,29 @@ document.addEventListener('alpine:init', () => {
               duration: data.task.duration
             });
           }
-          // 终态命中时停止轮询，避免长时间空跑；并主动刷一次列表避免就地更新仍漏字段
+          // 终态命中时停止轮询，并自动刷新输出内容
           if (data.task.status && data.task.status !== 'analyzing' && data.task.status !== 'queued') {
             this.stopPolling(taskId);
-            // 兜底：终态时刷一次列表，确保 UI 上无遗漏字段（如 imageCount/agentInfo 等）
             try { await this.loadTasks(); } catch (_) { /* 列表刷新失败不阻塞 */ }
+
+            // 如果用户正在看这个任务，自动重新加载输出内容
+            if (this.selectedTaskId === taskId && data.task.status === 'completed') {
+              try {
+                const outputRes = await this.apiFetch(`/api/tasks/${taskId}`);
+                const outputData = await outputRes.json();
+                if (this.selectedTaskId === taskId) {
+                  this.outputFiles = (outputData.output && outputData.output.files) || [];
+                  this.scoreSummary = outputData.scoreSummary || null;
+                  if (this.outputFiles.length > 0) {
+                    const fileRes = await this.apiFetch(`/api/tasks/${taskId}/output/${this.outputFiles[0]}`);
+                    const fileData = await fileRes.json();
+                    if (this.selectedTaskId === taskId) {
+                      this.outputContent = fileData.content || '';
+                    }
+                  }
+                }
+              } catch (_) { /* 输出加载失败不阻塞 */ }
+            }
           }
         } catch (e) {
           console.error('轮询失败:', e);
@@ -471,10 +490,11 @@ document.addEventListener('alpine:init', () => {
     },
 
     // 选中任务并加载详情
+    _selectSeq: 0,  // 请求序列号，防止快速切换任务时的竞态条件
     async selectTask(taskId) {
-      // 切换任务时关闭旧的 SSE 流，避免串流
       this.closeSse();
 
+      const seq = ++this._selectSeq;
       this.selectedTaskId = taskId;
       this.detailTab = 'result';
       this.chatMessages = [];
@@ -483,12 +503,19 @@ document.addEventListener('alpine:init', () => {
       try {
         const res = await this.apiFetch('/api/tasks/' + taskId);
         const data = await res.json();
+
+        if (this._selectSeq !== seq) return;
+
         this.currentTask = data.task;
         this.outputFiles = (data.output && data.output.files) || [];
+        this.scoreSummary = data.scoreSummary || null;
 
         if (this.outputFiles.length > 0) {
           const fileRes = await this.apiFetch('/api/tasks/' + taskId + '/output/' + this.outputFiles[0]);
           const fileData = await fileRes.json();
+
+          if (this._selectSeq !== seq) return;
+
           this.outputContent = fileData.content || '';
         } else {
           this.outputContent = '';
@@ -507,6 +534,29 @@ document.addEventListener('alpine:init', () => {
       this.detailTab = 'session';
       if (this.currentTask) {
         this.openSse(this.currentTask.id);
+      }
+    },
+
+    // 切换到分析结果 Tab：如果任务已完成但内容为空，自动重新加载
+    async switchToResultTab() {
+      this.detailTab = 'result';
+      const task = this.currentTask;
+      if (task && task.status === 'completed' && !this.outputContent && this.selectedTaskId) {
+        try {
+          const res = await this.apiFetch(`/api/tasks/${this.selectedTaskId}`);
+          const data = await res.json();
+          if (this.detailTab === 'result' && this.selectedTaskId === task.id) {
+            this.outputFiles = (data.output && data.output.files) || [];
+            this.scoreSummary = data.scoreSummary || null;
+            if (this.outputFiles.length > 0) {
+              const fileRes = await this.apiFetch(`/api/tasks/${this.selectedTaskId}/output/${this.outputFiles[0]}`);
+              const fileData = await fileRes.json();
+              if (this.detailTab === 'result' && this.selectedTaskId === task.id) {
+                this.outputContent = fileData.content || '';
+              }
+            }
+          }
+        } catch (_) { /* 加载失败不阻塞 */ }
       }
     },
 
@@ -1217,6 +1267,29 @@ document.addEventListener('alpine:init', () => {
         return '<pre class="json-viewer">' + highlighted + '</pre>';
       }
       return this.renderMarkdown(content);
+    },
+
+    scorePercent(score) {
+      const s = this.scoreSummary;
+      if (!s || !s.total_questions) return 0;
+      const dist = s.score_distribution;
+      const key = 'score_' + score;
+      return Math.round(((dist[key] || 0) / s.total_questions) * 100);
+    },
+
+    scoreColor(score) {
+      return { 1: '#34C759', 2: '#FF9500', 3: '#FF3B30' }[score] || '#AEAEB2';
+    },
+
+    scoreLabel(score) {
+      return { 1: '完全一致', 2: '部分偏差', 3: '严重错误' }[score] || '';
+    },
+
+    scoreDonutDasharray(score) {
+      const pct = this.scorePercent(score);
+      const circumference = 2 * Math.PI * 42;
+      const filled = (pct / 100) * circumference;
+      return filled + ' ' + (circumference - filled);
     },
 
     // 切换视图

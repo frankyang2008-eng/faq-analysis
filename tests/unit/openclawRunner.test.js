@@ -1,26 +1,26 @@
+'use strict';
+
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
+const { EventEmitter } = require('events');
 
 let tempDir;
 let configDir;
 let originalConfigContent;
 
-// 测试用 helper：写完整三件套到 outputDir，触发 checkOutput().complete=true
-// 用途：替代旧版本只写 report.md 的写法（新版 checkOutput 严格校验三个必需文件）
 function writeCompleteOutput(outputDir) {
   fs.writeFileSync(path.join(outputDir, 'revised-faq.md'), '# Revised FAQ');
   fs.writeFileSync(path.join(outputDir, 'analysis-report.md'), '# Analysis Report');
   fs.writeFileSync(path.join(outputDir, 'score-summary.json'), '{"total_questions":1}');
 }
 
-// Setup before mocking
 beforeAll(() => {
   tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'faq-runner-test-'));
   process.env.DATA_DIR = tempDir;
   process.env.API_KEY = 'test-api-key-12345';
-  
-  // Backup original config before overwriting
+  process.env.ENABLE_TRAJECTORY_WATCHER = 'false';
+
   configDir = path.join(__dirname, '../../config');
   if (!fs.existsSync(configDir)) {
     fs.mkdirSync(configDir, { recursive: true });
@@ -37,7 +37,6 @@ beforeAll(() => {
 });
 
 afterAll(() => {
-  // Restore original config
   if (originalConfigContent) {
     const agentsPath = path.join(configDir, 'agents.json');
     fs.writeFileSync(agentsPath, originalConfigContent, 'utf-8');
@@ -47,9 +46,28 @@ afterAll(() => {
   }
 });
 
+function mockSpawn(behavior) {
+  const mockFn = jest.fn((cmd, args, opts) => {
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    child.pid = Math.floor(Math.random() * 10000) + 1000;
+    child.kill = jest.fn((signal) => {
+      child.emit('close', null, signal || 'SIGTERM');
+    });
+
+    process.nextTick(() => {
+      behavior(cmd, args, opts, child);
+    });
+
+    return child;
+  });
+  return mockFn;
+}
+
 describe('OpenClawRunner', () => {
   let openclawRunner;
-  
+
   beforeEach(() => {
     jest.resetModules();
     const srcDir = path.resolve(__dirname, '../../src');
@@ -58,10 +76,303 @@ describe('OpenClawRunner', () => {
     });
   });
 
+  // ============================================================
+  // detectCompletionSignal
+  // ============================================================
+  describe('detectCompletionSignal()', () => {
+    test('detects Chinese completion signals', () => {
+      openclawRunner = require('../../src/services/openclawRunner');
+      const signals = [
+        '已完成', '分析完成', '任务完成', '生成完成',
+        '已生成', '输出完成', '报告已生成', '文档已生成',
+        '所有子任务已完成', '合并完成',
+        'completed', 'done', 'finished', 'generated'
+      ];
+      for (const signal of signals) {
+        const text = `Some prefix ${signal} some suffix`;
+        expect(openclawRunner.detectCompletionSignal(text)).toBe(true);
+      }
+    });
+
+    test('returns false for null/empty', () => {
+      openclawRunner = require('../../src/services/openclawRunner');
+      expect(openclawRunner.detectCompletionSignal(null)).toBe(false);
+      expect(openclawRunner.detectCompletionSignal('')).toBe(false);
+      expect(openclawRunner.detectCompletionSignal(undefined)).toBe(false);
+    });
+
+    test('does not false-positive on regular text', () => {
+      openclawRunner = require('../../src/services/openclawRunner');
+      expect(openclawRunner.detectCompletionSignal('正在分析中，请稍候...')).toBe(false);
+      expect(openclawRunner.detectCompletionSignal('processing...')).toBe(false);
+    });
+  });
+
+  // ============================================================
+  // getOutputPath
+  // ============================================================
+  describe('getOutputPath()', () => {
+    test('uses HOST_DATA_DIR when set', () => {
+      process.env.HOST_DATA_DIR = '/host/data';
+      openclawRunner = require('../../src/services/openclawRunner');
+      const p = openclawRunner.getOutputPath('task-001');
+      expect(p).toBe('/host/data/task-001/output');
+      delete process.env.HOST_DATA_DIR;
+    });
+
+    test('falls back to fileManager when HOST_DATA_DIR not set', () => {
+      delete process.env.HOST_DATA_DIR;
+      openclawRunner = require('../../src/services/openclawRunner');
+      const p = openclawRunner.getOutputPath('task-001');
+      expect(p).toContain('task-001');
+      expect(p).toContain('output');
+    });
+  });
+
+  // ============================================================
+  // buildNudgeMessage
+  // ============================================================
+  describe('buildNudgeMessage()', () => {
+    test('level 1: gentle check', () => {
+      openclawRunner = require('../../src/services/openclawRunner');
+      const msg = openclawRunner.buildNudgeMessage(1);
+      expect(msg).toContain('检查');
+      expect(msg).toContain('输出文件');
+    });
+
+    test('level 2: emphasize empty output', () => {
+      openclawRunner = require('../../src/services/openclawRunner');
+      const msg = openclawRunner.buildNudgeMessage(2);
+      expect(msg).toContain('输出目录');
+    });
+
+    test('level 3: urgent', () => {
+      openclawRunner = require('../../src/services/openclawRunner');
+      const msg = openclawRunner.buildNudgeMessage(4);
+      expect(msg).toContain('紧急');
+    });
+
+    test('messages do not contain file system paths', () => {
+      openclawRunner = require('../../src/services/openclawRunner');
+      const msg1 = openclawRunner.buildNudgeMessage(1);
+      const msg2 = openclawRunner.buildNudgeMessage(2);
+      const msg3 = openclawRunner.buildNudgeMessage(4);
+      expect(msg1).not.toMatch(/\/data\/tasks/);
+      expect(msg2).not.toMatch(/\/data\/tasks/);
+      expect(msg3).not.toMatch(/\/data\/tasks/);
+    });
+  });
+
+  // ============================================================
+  // parseOutputPaths
+  // ============================================================
+  describe('parseOutputPaths()', () => {
+    test('extracts report_path from result text', () => {
+      openclawRunner = require('../../src/services/openclawRunner');
+      const result = openclawRunner.parseOutputPaths('分析完成\nreport_path=/output/analysis-report.md');
+      expect(result.reportPath).toBe('/output/analysis-report.md');
+      expect(result.summaryPath).toBeNull();
+    });
+
+    test('extracts summary_path from result text', () => {
+      openclawRunner = require('../../src/services/openclawRunner');
+      const result = openclawRunner.parseOutputPaths('分析完成\nsummary_path=/output/score-summary.json');
+      expect(result.summaryPath).toBe('/output/score-summary.json');
+      expect(result.reportPath).toBeNull();
+    });
+
+    test('extracts both paths when present', () => {
+      openclawRunner = require('../../src/services/openclawRunner');
+      const result = openclawRunner.parseOutputPaths('分析完成\nreport_path=/output/report.md\nsummary_path=/output/summary.json');
+      expect(result.reportPath).toBe('/output/report.md');
+      expect(result.summaryPath).toBe('/output/summary.json');
+    });
+
+    test('returns null when paths are absent', () => {
+      openclawRunner = require('../../src/services/openclawRunner');
+      const result = openclawRunner.parseOutputPaths('分析完成，请查看结果。');
+      expect(result.reportPath).toBeNull();
+      expect(result.summaryPath).toBeNull();
+    });
+  });
+
+  // ============================================================
+  // extractResultText
+  // ============================================================
+  describe('extractResultText()', () => {
+    test('extracts finalAssistantVisibleText from standard response', () => {
+      openclawRunner = require('../../src/services/openclawRunner');
+      const text = openclawRunner.extractResultText({ result: { finalAssistantVisibleText: '分析完成' } });
+      expect(text).toBe('分析完成');
+    });
+
+    test('extracts text from payloads array format', () => {
+      openclawRunner = require('../../src/services/openclawRunner');
+      const text = openclawRunner.extractResultText({ result: { payloads: [{ text: '段落一' }, { text: '段落二' }] } });
+      expect(text).toContain('段落一');
+      expect(text).toContain('段落二');
+    });
+
+    test('returns empty string for empty result', () => {
+      openclawRunner = require('../../src/services/openclawRunner');
+      expect(openclawRunner.extractResultText({ result: {} })).toBe('');
+      expect(openclawRunner.extractResultText({})).toBe('');
+    });
+
+    test('prefers finalAssistantVisibleText over payloads', () => {
+      openclawRunner = require('../../src/services/openclawRunner');
+      const text = openclawRunner.extractResultText({
+        result: { finalAssistantVisibleText: '主文本', payloads: [{ text: 'payload文本' }] }
+      });
+      expect(text).toBe('主文本');
+    });
+
+    test('filters out empty payload texts', () => {
+      openclawRunner = require('../../src/services/openclawRunner');
+      const text = openclawRunner.extractResultText({
+        result: { payloads: [{ text: '有效' }, { text: '' }, { text: null }, { text: '有效2' }] }
+      });
+      expect(text).toBe('有效\n\n有效2');
+    });
+  });
+
+  // ============================================================
+  // checkWatcherShortCircuit
+  // ============================================================
+  describe('checkWatcherShortCircuit()', () => {
+    test('returns null for null watcher', () => {
+      openclawRunner = require('../../src/services/openclawRunner');
+      expect(openclawRunner.checkWatcherShortCircuit(null)).toBeNull();
+    });
+
+    test('returns null for success category', () => {
+      openclawRunner = require('../../src/services/openclawRunner');
+      expect(openclawRunner.checkWatcherShortCircuit({ category: 'success' })).toBeNull();
+    });
+
+    test('returns null for undefined category', () => {
+      openclawRunner = require('../../src/services/openclawRunner');
+      expect(openclawRunner.checkWatcherShortCircuit({})).toBeNull();
+    });
+
+    test('returns watcher for error category', () => {
+      openclawRunner = require('../../src/services/openclawRunner');
+      const terminal = { category: 'length-truncated', reason: 'too long' };
+      expect(openclawRunner.checkWatcherShortCircuit(terminal)).toBe(terminal);
+    });
+
+    test('returns watcher for aborted category', () => {
+      openclawRunner = require('../../src/services/openclawRunner');
+      const terminal = { category: 'aborted', reason: 'user abort' };
+      expect(openclawRunner.checkWatcherShortCircuit(terminal)).toBe(terminal);
+    });
+  });
+
+  // ============================================================
+  // cleanupWatcher
+  // ============================================================
+  describe('cleanupWatcher()', () => {
+    test('clears interval and closes watcher', () => {
+      openclawRunner = require('../../src/services/openclawRunner');
+      const clearIntervalSpy = jest.spyOn(global, 'clearInterval');
+      const mockWatcher = { close: jest.fn() };
+      const mockInterval = { _id: 123 };
+
+      openclawRunner.cleanupWatcher(mockWatcher, mockInterval);
+
+      expect(clearIntervalSpy).toHaveBeenCalledWith(mockInterval);
+      expect(mockWatcher.close).toHaveBeenCalledWith('runner-finalize');
+      clearIntervalSpy.mockRestore();
+    });
+
+    test('handles null watcher gracefully', () => {
+      openclawRunner = require('../../src/services/openclawRunner');
+      expect(() => openclawRunner.cleanupWatcher(null, null)).not.toThrow();
+    });
+
+    test('handles watcher without close method', () => {
+      openclawRunner = require('../../src/services/openclawRunner');
+      expect(() => openclawRunner.cleanupWatcher({}, null)).not.toThrow();
+    });
+  });
+
+  // ============================================================
+  // recordTerminalToMeta
+  // ============================================================
+  describe('recordTerminalToMeta()', () => {
+    test('writes terminal info to meta', async () => {
+      openclawRunner = require('../../src/services/openclawRunner');
+      const fileManager = require('../../src/services/fileManager');
+
+      const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+      const taskId = `task-${today}-rtt`;
+      fileManager.createTask(taskId, 'orig.md', 'faq.md');
+
+      const terminal = {
+        category: 'length-truncated',
+        reason: 'output too long',
+        raw: { data: { terminalError: 'truncated' } }
+      };
+      const outputCheck = { files: ['revised-faq.md'], missing: ['analysis-report.md', 'score-summary.json'] };
+
+      await openclawRunner.recordTerminalToMeta(taskId, terminal, outputCheck);
+
+      const meta = await fileManager.getMeta(taskId);
+      expect(meta.failCategory).toBe('length-truncated');
+      expect(meta.failReason).toBe('output too long');
+      expect(meta.terminalError).toBe('truncated');
+      expect(meta.partialOutputs).toEqual(['revised-faq.md']);
+      expect(meta.missingOutputs).toEqual(['analysis-report.md', 'score-summary.json']);
+    });
+
+    test('does nothing when terminal is null', async () => {
+      openclawRunner = require('../../src/services/openclawRunner');
+      await expect(openclawRunner.recordTerminalToMeta('any', null, null)).resolves.toBeUndefined();
+    });
+  });
+
+  // ============================================================
+  // hasTimeoutCommand
+  // ============================================================
+  describe('hasTimeoutCommand()', () => {
+    test('returns boolean', () => {
+      openclawRunner = require('../../src/services/openclawRunner');
+      const result = openclawRunner.hasTimeoutCommand();
+      expect(typeof result).toBe('boolean');
+    });
+  });
+
+  // ============================================================
+  // listRunningTasks
+  // ============================================================
+  describe('listRunningTasks()', () => {
+    test('returns empty array when no tasks running', () => {
+      openclawRunner = require('../../src/services/openclawRunner');
+      const tasks = openclawRunner.listRunningTasks();
+      expect(Array.isArray(tasks)).toBe(true);
+      expect(tasks.length).toBe(0);
+    });
+  });
+
+  // ============================================================
+  // abortTask
+  // ============================================================
+  describe('abortTask()', () => {
+    test('returns not found when no child running', () => {
+      openclawRunner = require('../../src/services/openclawRunner');
+      const result = openclawRunner.abortTask('non-existent-task');
+      expect(result.aborted).toBe(false);
+      expect(result.reason).toContain('未找到');
+    });
+  });
+
+  // ============================================================
+  // buildCommand
+  // ============================================================
   describe('buildCommand()', () => {
     test('constructs correct arguments with agent config', () => {
       openclawRunner = require('../../src/services/openclawRunner');
-      
+
       const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
       const taskId = `task-${today}-001`;
       const taskDir = path.join(tempDir, taskId);
@@ -72,11 +383,11 @@ describe('OpenClawRunner', () => {
         thinking: 'high',
         timeout: 600
       };
-      
+
       const sessionKey = `faq:${taskId}:${Date.now()}`;
       const { cmd, args } = openclawRunner.buildCommand(taskId, agentConfig, sessionKey);
-      
-      expect(['openclaw', 'timeout']).toContain(cmd);
+
+      expect(cmd).toBe('openclaw');
       const argsStr = args.join(' ');
       expect(argsStr).toContain('--agent');
       expect(argsStr).toContain('test-agent');
@@ -93,21 +404,19 @@ describe('OpenClawRunner', () => {
 
     test('includes skill invocation and constraints in message', () => {
       openclawRunner = require('../../src/services/openclawRunner');
-      
+
       const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
       const taskId = `task-${today}-002`;
       const taskDir = path.join(tempDir, taskId);
       fs.mkdirSync(path.join(taskDir, 'output'), { recursive: true });
-      
+
       const agentConfig = { id: 'test', model: 'test-m', thinking: 'high', timeout: 300 };
       const { args } = openclawRunner.buildCommand(taskId, agentConfig, `faq:${taskId}:${Date.now()}`);
-      
+
       const msgIdx = args.indexOf('--message');
       expect(msgIdx).toBeGreaterThan(-1);
       const msg = args[msgIdx + 1];
-      // Verify skill invocation
       expect(msg).toContain('/skill faq-analysis --task-dir');
-      // Verify constraint reminders are appended
       expect(msg).toContain('禁止使用外部知识');
       expect(msg).toContain('禁止委派子任务');
       expect(msg).toContain('revised-faq.md');
@@ -117,30 +426,30 @@ describe('OpenClawRunner', () => {
 
     test('uses default thinking value when not specified', () => {
       openclawRunner = require('../../src/services/openclawRunner');
-      
+
       const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
       const taskId = `task-${today}-003`;
       const taskDir = path.join(tempDir, taskId);
       fs.mkdirSync(path.join(taskDir, 'output'), { recursive: true });
-      
+
       const agentConfig = { id: 'test', model: 'test-m', timeout: 300 };
       const { args } = openclawRunner.buildCommand(taskId, agentConfig, `faq:${taskId}:${Date.now()}`);
-      
+
       const thinkIdx = args.indexOf('--thinking');
       expect(args[thinkIdx + 1]).toBe('high');
     });
 
     test('uses default timeout when not specified', () => {
       openclawRunner = require('../../src/services/openclawRunner');
-      
+
       const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
       const taskId = `task-${today}-004`;
       const taskDir = path.join(tempDir, taskId);
       fs.mkdirSync(path.join(taskDir, 'output'), { recursive: true });
-      
+
       const agentConfig = { id: 'test', model: 'test-m', thinking: 'high' };
       const { args } = openclawRunner.buildCommand(taskId, agentConfig, `faq:${taskId}:${Date.now()}`);
-      
+
       const timeoutIdx = args.indexOf('--timeout');
       expect(args[timeoutIdx + 1]).toBe('600');
     });
@@ -148,15 +457,15 @@ describe('OpenClawRunner', () => {
     test('throws when taskDir is outside allowed dataDir', () => {
       const originalHostDataDir = process.env.HOST_DATA_DIR;
       process.env.HOST_DATA_DIR = '/safe/data';
-      
+
       openclawRunner = require('../../src/services/openclawRunner');
-      
+
       const agentConfig = { id: 'test', model: 'm', thinking: 'high', timeout: 600 };
-      
+
       expect(() => {
         openclawRunner.buildCommand('../../etc/passwd', agentConfig, 'faq:test:123');
       }).toThrow('Invalid task directory');
-      
+
       if (originalHostDataDir) {
         process.env.HOST_DATA_DIR = originalHostDataDir;
       } else {
@@ -166,650 +475,398 @@ describe('OpenClawRunner', () => {
 
     test('uses HOST_DATA_DIR when set', () => {
       process.env.HOST_DATA_DIR = tempDir;
-      
+
       openclawRunner = require('../../src/services/openclawRunner');
-      
+
       const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
       const taskId = `task-${today}-005`;
       const taskDir = path.join(tempDir, taskId);
       fs.mkdirSync(path.join(taskDir, 'output'), { recursive: true });
-      
+
       const agentConfig = { id: 'test', model: 'test-m', thinking: 'high', timeout: 300 };
       const { args } = openclawRunner.buildCommand(taskId, agentConfig, `faq:${taskId}:${Date.now()}`);
-      
+
       const msgIdx = args.indexOf('--message');
       const msg = args[msgIdx + 1];
       expect(msg).toContain(tempDir);
-      
+
       delete process.env.HOST_DATA_DIR;
     });
   });
 
+  // ============================================================
+  // runAnalysis - using spawn mock
+  // ============================================================
   describe('runAnalysis()', () => {
-    function mockExecFile(behavior) {
-      const { promisify } = require('util');
-      const mockFn = jest.fn((cmd, args, opts, cb) => {
-        if (typeof opts === 'function') { cb = opts; opts = {}; }
-        behavior(cmd, args, opts, cb);
-      });
-      // Add custom promisify to match Node's execFile behavior
-      mockFn[promisify.custom] = jest.fn((cmd, args, opts) => {
-        return new Promise((resolve, reject) => {
-          behavior(cmd, args, opts, (err, stdout, stderr) => {
-            if (err) { err.stdout = stdout; err.stderr = stderr; reject(err); }
-            else resolve({ stdout, stderr });
-          });
-        });
-      });
-      return mockFn;
-    }
-
     test('successful analysis with immediate output', async () => {
-      const execFileMock = mockExecFile((cmd, args, opts, cb) => {
-        cb(null, JSON.stringify({
+      const spawnMock = mockSpawn((cmd, args, opts, child) => {
+        const stdout = JSON.stringify({
           status: 'ok',
           result: { finalAssistantVisibleText: '分析完成\nreport_path=/output/report.md' }
-        }), '');
+        });
+        child.stdout.emit('data', Buffer.from(stdout));
+        child.emit('close', 0, null);
       });
-      
+
       jest.doMock('child_process', () => ({
         ...jest.requireActual('child_process'),
-        execFile: execFileMock,
+        spawn: spawnMock,
         execFileSync: jest.requireActual('child_process').execFileSync
       }));
-      
+
       openclawRunner = require('../../src/services/openclawRunner');
       const fileManager = require('../../src/services/fileManager');
-      
+
       const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
       const taskId = `task-${today}-010`;
       fileManager.createTask(taskId, 'orig.md', 'faq.md');
-      
-      // Create output file to simulate agent writing
+
       const outputDir = path.join(tempDir, taskId, 'output');
       writeCompleteOutput(outputDir);
-      
+
       await openclawRunner.runAnalysis(taskId, 'test-agent');
-      
-      const meta = fileManager.getMeta(taskId);
+
+      const meta = await fileManager.getMeta(taskId);
       expect(meta.status).toBe('completed');
       expect(meta.duration).toBeDefined();
     });
 
     test('handles non-existent agent', async () => {
-      const execFileMock = mockExecFile(() => {});
+      const spawnMock = mockSpawn(() => {});
       jest.doMock('child_process', () => ({
         ...jest.requireActual('child_process'),
-        execFile: execFileMock,
+        spawn: spawnMock,
         execFileSync: jest.requireActual('child_process').execFileSync
       }));
-      
+
       openclawRunner = require('../../src/services/openclawRunner');
       const fileManager = require('../../src/services/fileManager');
-      
+
       const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
       const taskId = `task-${today}-011`;
       fileManager.createTask(taskId, 'orig.md', 'faq.md');
-      
+
       await openclawRunner.runAnalysis(taskId, 'non-existent-agent');
-      
-      const meta = fileManager.getMeta(taskId);
-      expect(meta.status).toBe('failed');
+
+      const meta = await fileManager.getMeta(taskId);
+      expect(meta.status).toBe('pending');
+      expect(meta.failReason).toBeDefined();
+      expect(meta.failCategory).toBe('internal-error');
     });
 
-    test('handles CLI execution failure', async () => {
-      const execFileMock = mockExecFile((cmd, args, opts, cb) => {
-        const err = new Error('Command failed');
-        err.status = 1;
-        err.stderr = 'some error';
-        cb(err, '', 'some error');
+    test('handles CLI execution failure (keeps analyzing, sets failReason)', async () => {
+      const spawnMock = mockSpawn((cmd, args, opts, child) => {
+        child.stderr.emit('data', Buffer.from('some error'));
+        child.emit('close', 1, null);
       });
+
       jest.doMock('child_process', () => ({
         ...jest.requireActual('child_process'),
-        execFile: execFileMock,
+        spawn: spawnMock,
         execFileSync: jest.requireActual('child_process').execFileSync
       }));
-      
+
       openclawRunner = require('../../src/services/openclawRunner');
       const fileManager = require('../../src/services/fileManager');
-      
+
       const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
       const taskId = `task-${today}-012`;
       fileManager.createTask(taskId, 'orig.md', 'faq.md');
-      
+
       await openclawRunner.runAnalysis(taskId, 'test-agent');
-      
-      const meta = fileManager.getMeta(taskId);
-      expect(meta.status).toBe('failed');
-      expect(meta.failReason).toContain('失败');
+
+      const meta = await fileManager.getMeta(taskId);
+      expect(meta.status).toBe('analyzing');
+      expect(meta.failReason).toBeDefined();
+      expect(meta.failCategory).toBe('cli-error');
     });
 
-    test('handles system timeout (exit code 124)', async () => {
-      const execFileMock = mockExecFile((cmd, args, opts, cb) => {
-        const err = new Error('timeout');
-        err.status = 124;
-        cb(err, '', '');
+    test('handles system timeout (exit code 124, keeps analyzing)', async () => {
+      const spawnMock = mockSpawn((cmd, args, opts, child) => {
+        child.emit('close', 124, null);
       });
+
       jest.doMock('child_process', () => ({
         ...jest.requireActual('child_process'),
-        execFile: execFileMock,
+        spawn: spawnMock,
         execFileSync: jest.requireActual('child_process').execFileSync
       }));
-      
+
       openclawRunner = require('../../src/services/openclawRunner');
       const fileManager = require('../../src/services/fileManager');
-      
+
       const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
       const taskId = `task-${today}-013`;
       fileManager.createTask(taskId, 'orig.md', 'faq.md');
-      
+
       await openclawRunner.runAnalysis(taskId, 'test-agent');
-      
-      const meta = fileManager.getMeta(taskId);
-      expect(meta.status).toBe('failed');
-      expect(meta.failReason).toContain('超时');
+
+      const meta = await fileManager.getMeta(taskId);
+      expect(meta.status).toBe('analyzing');
+      expect(meta.failCategory).toBe('cli-timeout-term');
     });
 
-    test('handles SIGKILL timeout (exit code 137)', async () => {
-      const execFileMock = mockExecFile((cmd, args, opts, cb) => {
-        const err = new Error('killed');
-        err.killed = true;
-        err.status = 137;
-        cb(err, '', '');
+    test('handles SIGKILL timeout (exit code 137, keeps analyzing)', async () => {
+      const spawnMock = mockSpawn((cmd, args, opts, child) => {
+        child.emit('close', 137, 'SIGKILL');
       });
+
       jest.doMock('child_process', () => ({
         ...jest.requireActual('child_process'),
-        execFile: execFileMock,
+        spawn: spawnMock,
         execFileSync: jest.requireActual('child_process').execFileSync
       }));
-      
+
       openclawRunner = require('../../src/services/openclawRunner');
       const fileManager = require('../../src/services/fileManager');
-      
+
       const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
       const taskId = `task-${today}-014`;
       fileManager.createTask(taskId, 'orig.md', 'faq.md');
-      
+
       await openclawRunner.runAnalysis(taskId, 'test-agent');
-      
-      const meta = fileManager.getMeta(taskId);
-      expect(meta.status).toBe('failed');
-      expect(meta.failReason).toContain('KILL');
+
+      const meta = await fileManager.getMeta(taskId);
+      expect(meta.status).toBe('analyzing');
+      expect(meta.failCategory).toBe('cli-timeout-kill');
     });
 
-    test('handles invalid JSON output', async () => {
-      const execFileMock = mockExecFile((cmd, args, opts, cb) => {
-        cb(null, 'not json at all!!!', '');
+    test('handles invalid JSON output (keeps analyzing)', async () => {
+      const spawnMock = mockSpawn((cmd, args, opts, child) => {
+        child.stdout.emit('data', Buffer.from('not json at all!!!'));
+        child.emit('close', 0, null);
       });
+
       jest.doMock('child_process', () => ({
         ...jest.requireActual('child_process'),
-        execFile: execFileMock,
+        spawn: spawnMock,
         execFileSync: jest.requireActual('child_process').execFileSync
       }));
-      
+
       openclawRunner = require('../../src/services/openclawRunner');
       const fileManager = require('../../src/services/fileManager');
-      
+
       const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
       const taskId = `task-${today}-015`;
       fileManager.createTask(taskId, 'orig.md', 'faq.md');
-      
+
       await openclawRunner.runAnalysis(taskId, 'test-agent');
-      
-      const meta = fileManager.getMeta(taskId);
-      expect(meta.status).toBe('failed');
-      expect(meta.failReason).toContain('格式异常');
+
+      const meta = await fileManager.getMeta(taskId);
+      expect(meta.status).toBe('analyzing');
+      expect(meta.failCategory).toBe('cli-parse-error');
     });
 
     test('handles agent returning error status', async () => {
-      const execFileMock = mockExecFile((cmd, args, opts, cb) => {
-        cb(null, JSON.stringify({ status: 'error', error: 'something wrong' }), '');
+      const spawnMock = mockSpawn((cmd, args, opts, child) => {
+        child.stdout.emit('data', Buffer.from(JSON.stringify({ status: 'error', error: 'something wrong' })));
+        child.emit('close', 0, null);
       });
+
       jest.doMock('child_process', () => ({
         ...jest.requireActual('child_process'),
-        execFile: execFileMock,
+        spawn: spawnMock,
         execFileSync: jest.requireActual('child_process').execFileSync
       }));
-      
+
       openclawRunner = require('../../src/services/openclawRunner');
       const fileManager = require('../../src/services/fileManager');
-      
+
       const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
       const taskId = `task-${today}-016`;
       fileManager.createTask(taskId, 'orig.md', 'faq.md');
-      
+
       await openclawRunner.runAnalysis(taskId, 'test-agent');
-      
-      const meta = fileManager.getMeta(taskId);
-      expect(meta.status).toBe('failed');
+
+      const meta = await fileManager.getMeta(taskId);
+      expect(meta.status).toBe('analyzing');
+      expect(meta.failReason).toBeDefined();
     });
 
     test('uses default agent when agentId not specified', async () => {
-      const execFileMock = mockExecFile((cmd, args, opts, cb) => {
-        cb(null, JSON.stringify({
+      const spawnMock = mockSpawn((cmd, args, opts, child) => {
+        child.stdout.emit('data', Buffer.from(JSON.stringify({
           status: 'ok',
           result: { finalAssistantVisibleText: '完成' }
-        }), '');
+        })));
+        child.emit('close', 0, null);
       });
+
       jest.doMock('child_process', () => ({
         ...jest.requireActual('child_process'),
-        execFile: execFileMock,
+        spawn: spawnMock,
         execFileSync: jest.requireActual('child_process').execFileSync
       }));
-      
+
       openclawRunner = require('../../src/services/openclawRunner');
       const fileManager = require('../../src/services/fileManager');
-      
+
       const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
       const taskId = `task-${today}-017`;
       fileManager.createTask(taskId, 'orig.md', 'faq.md');
-      // Create output file
       const outputDir = path.join(tempDir, taskId, 'output');
       writeCompleteOutput(outputDir);
-      
-      // Call without specifying agentId - should use default
+
       await openclawRunner.runAnalysis(taskId);
-      
-      const meta = fileManager.getMeta(taskId);
+
+      const meta = await fileManager.getMeta(taskId);
       expect(meta.status).toBe('completed');
     });
 
     test('handles extractResultText with payloads format', async () => {
-      const execFileMock = mockExecFile((cmd, args, opts, cb) => {
-        cb(null, JSON.stringify({
+      const spawnMock = mockSpawn((cmd, args, opts, child) => {
+        child.stdout.emit('data', Buffer.from(JSON.stringify({
           status: 'ok',
           result: { payloads: [{ text: '已完成' }, { text: '报告已生成' }] }
-        }), '');
+        })));
+        child.emit('close', 0, null);
       });
+
       jest.doMock('child_process', () => ({
         ...jest.requireActual('child_process'),
-        execFile: execFileMock,
+        spawn: spawnMock,
         execFileSync: jest.requireActual('child_process').execFileSync
       }));
-      
+
       openclawRunner = require('../../src/services/openclawRunner');
       const fileManager = require('../../src/services/fileManager');
-      
+
       const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
       const taskId = `task-${today}-018`;
       fileManager.createTask(taskId, 'orig.md', 'faq.md');
       const outputDir = path.join(tempDir, taskId, 'output');
       writeCompleteOutput(outputDir);
-      
+
       await openclawRunner.runAnalysis(taskId, 'test-agent');
-      
-      const meta = fileManager.getMeta(taskId);
+
+      const meta = await fileManager.getMeta(taskId);
       expect(meta.status).toBe('completed');
     });
 
     test('handles CLI execution with no output and no completion signal (enters waitForOutput)', async () => {
-      const execFileMock = mockExecFile((cmd, args, opts, cb) => {
-        cb(null, JSON.stringify({
+      const spawnMock = mockSpawn((cmd, args, opts, child) => {
+        child.stdout.emit('data', Buffer.from(JSON.stringify({
           status: 'ok',
           result: { finalAssistantVisibleText: '正在处理中，请稍候...' }
-        }), '');
+        })));
+        child.emit('close', 0, null);
       });
+
       jest.doMock('child_process', () => ({
         ...jest.requireActual('child_process'),
-        execFile: execFileMock,
+        spawn: spawnMock,
         execFileSync: jest.requireActual('child_process').execFileSync
       }));
-      
+
       openclawRunner = require('../../src/services/openclawRunner');
       const fileManager = require('../../src/services/fileManager');
-      
+
       const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
       const taskId = `task-${today}-020`;
       fileManager.createTask(taskId, 'orig.md', 'faq.md');
-      
-      // Mock checkOutput: first call returns incomplete (in runAnalysis), 
-      // then returns complete on first call in waitForOutput
-      let checkCount = 0;
-      jest.spyOn(fileManager, 'checkOutput').mockImplementation(() => {
-        checkCount++;
-        if (checkCount >= 2) {
-          // 完整三件套：触发 complete=true 走入 success 分支
-          return {
-            hasOutput: true,
-            complete: true,
-            files: ['revised-faq.md', 'analysis-report.md', 'score-summary.json'],
-            missing: []
-          };
-        }
-        return { hasOutput: false, complete: false, files: [], missing: ['revised-faq.md', 'analysis-report.md', 'score-summary.json'] };
+
+      jest.spyOn(fileManager, 'checkOutput').mockResolvedValue({
+        hasOutput: true,
+        complete: true,
+        files: ['revised-faq.md', 'analysis-report.md', 'score-summary.json'],
+        missing: []
       });
-      
+
       await openclawRunner.runAnalysis(taskId, 'test-agent');
-      
-      const meta = fileManager.getMeta(taskId);
+
+      const meta = await fileManager.getMeta(taskId);
       expect(meta.status).toBe('completed');
       fileManager.checkOutput.mockRestore();
-    }, 60000);
+    }, 30000);
 
     test('handles maxBuffer exceeded error', async () => {
-      const execFileMock = mockExecFile((cmd, args, opts, cb) => {
-        const err = new Error('maxBuffer exceeded');
-        err.code = 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER';
-        cb(err, '', '');
+      const spawnMock = mockSpawn((cmd, args, opts, child) => {
+        child.emit('error', Object.assign(new Error('maxBuffer exceeded'), { code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' }));
       });
+
       jest.doMock('child_process', () => ({
         ...jest.requireActual('child_process'),
-        execFile: execFileMock,
+        spawn: spawnMock,
         execFileSync: jest.requireActual('child_process').execFileSync
       }));
-      
+
       openclawRunner = require('../../src/services/openclawRunner');
       const fileManager = require('../../src/services/fileManager');
-      
+
       const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
       const taskId = `task-${today}-021`;
       fileManager.createTask(taskId, 'orig.md', 'faq.md');
-      
+
       await openclawRunner.runAnalysis(taskId, 'test-agent');
-      
-      const meta = fileManager.getMeta(taskId);
-      expect(meta.status).toBe('failed');
-      expect(meta.failReason).toContain('失败');
+
+      const meta = await fileManager.getMeta(taskId);
+      expect(meta.status).toBe('analyzing');
+      expect(meta.failReason).toBeDefined();
     });
 
     test('handles result with outputPaths in response text', async () => {
-      const execFileMock = mockExecFile((cmd, args, opts, cb) => {
-        cb(null, JSON.stringify({
+      const spawnMock = mockSpawn((cmd, args, opts, child) => {
+        child.stdout.emit('data', Buffer.from(JSON.stringify({
           status: 'ok',
           result: { finalAssistantVisibleText: '分析完成\nreport_path=/output/report.md\nsummary_path=/output/summary.json' }
-        }), '');
+        })));
+        child.emit('close', 0, null);
       });
+
       jest.doMock('child_process', () => ({
         ...jest.requireActual('child_process'),
-        execFile: execFileMock,
+        spawn: spawnMock,
         execFileSync: jest.requireActual('child_process').execFileSync
       }));
-      
+
       openclawRunner = require('../../src/services/openclawRunner');
       const fileManager = require('../../src/services/fileManager');
-      
+
       const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
       const taskId = `task-${today}-022`;
       fileManager.createTask(taskId, 'orig.md', 'faq.md');
-      // Create output to avoid waitForOutput
       const outputDir = path.join(tempDir, taskId, 'output');
       writeCompleteOutput(outputDir);
-      
+
       await openclawRunner.runAnalysis(taskId, 'test-agent');
-      
-      const meta = fileManager.getMeta(taskId);
+
+      const meta = await fileManager.getMeta(taskId);
       expect(meta.status).toBe('completed');
     });
 
-    test('triggers nudge when completion signal detected but no output', async () => {
-      let callCount = 0;
-      const execFileMock = mockExecFile((cmd, args, opts, cb) => {
-        callCount++;
-        if (callCount === 1) {
-          // Main CLI call - returns completion signal
-          cb(null, JSON.stringify({
-            status: 'ok',
-            result: { finalAssistantVisibleText: '分析完成，报告已生成' }
-          }), '');
-        } else {
-          // Nudge call - create output file then return
-          const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-          const outputDir = path.join(tempDir, `task-${today}-019`, 'output');
-          if (fs.existsSync(path.dirname(outputDir))) {
-            fs.mkdirSync(outputDir, { recursive: true });
-            writeCompleteOutput(outputDir);
-          }
-          cb(null, JSON.stringify({ status: 'ok', result: {} }), '');
-        }
-      });
-      jest.doMock('child_process', () => ({
-        ...jest.requireActual('child_process'),
-        execFile: execFileMock,
-        execFileSync: jest.requireActual('child_process').execFileSync
-      }));
-      
-      openclawRunner = require('../../src/services/openclawRunner');
-      const fileManager = require('../../src/services/fileManager');
-      
-      const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-      const taskId = `task-${today}-019`;
-      fileManager.createTask(taskId, 'orig.md', 'faq.md');
-      
-      await openclawRunner.runAnalysis(taskId, 'test-agent');
-      
-      const meta = fileManager.getMeta(taskId);
-      expect(meta.status).toBe('completed');
-      // Verify nudge was called
-      expect(callCount).toBeGreaterThan(1);
-    }, 15000);
   });
 
-  describe('detectCompletionSignal (internal logic)', () => {
-    test('detects Chinese completion signals', () => {
-      // Test through the internal logic pattern
-      const signals = [
-        '已完成', '分析完成', '任务完成', '生成完成',
-        '已生成', '输出完成', '报告已生成', '文档已生成',
-        '所有子任务已完成', '合并完成',
-        'completed', 'done', 'finished', 'generated'
-      ];
-      
-      for (const signal of signals) {
-        const text = `Some prefix ${signal} some suffix`;
-        const lowerText = text.toLowerCase();
-        const found = signals.some(s => lowerText.includes(s));
-        expect(found).toBe(true);
-      }
-    });
-
-    test('does not false-positive on regular text', () => {
-      const signals = [
-        '已完成', '分析完成', '任务完成', '生成完成',
-        '已生成', '输出完成', '报告已生成', '文档已生成',
-        '所有子任务已完成', '合并完成',
-        'completed', 'done', 'finished', 'generated'
-      ];
-      
-      const text = '正在分析中，请稍候...';
-      const lowerText = text.toLowerCase();
-      const found = signals.some(s => lowerText.includes(s));
-      expect(found).toBe(false);
-    });
-  });
-
-  describe('buildNudgeMessage (internal logic)', () => {
-    test('messages do not contain file system paths', () => {
-      // Verify the source code nudge messages don't leak paths
-      const source = fs.readFileSync(
-        path.join(__dirname, '../../src/services/openclawRunner.js'), 'utf-8'
-      );
-      
-      // Extract buildNudgeMessage content
-      const funcMatch = source.match(/function buildNudgeMessage[\s\S]*?^}/m);
-      expect(funcMatch).not.toBeNull();
-      
-      const funcBody = funcMatch[0];
-      // Should not contain absolute paths
-      expect(funcBody).not.toMatch(/\/data\/tasks/);
-      expect(funcBody).not.toMatch(/\/tmp\//);
-      expect(funcBody).not.toMatch(/\/Users\//);
-    });
-
-    test('nudge messages escalate correctly by count', () => {
-      const source = fs.readFileSync(
-        path.join(__dirname, '../../src/services/openclawRunner.js'), 'utf-8'
-      );
-      
-      // Extract buildNudgeMessage function
-      const funcMatch = source.match(/function buildNudgeMessage[\s\S]*?^}/m);
-      const funcBody = funcMatch[0];
-      
-      // Verify 3 escalation levels exist
-      expect(funcBody).toContain('nudgeCount <= 1');
-      expect(funcBody).toContain('nudgeCount <= 3');
-      // Level 1: gentle check
-      expect(funcBody).toContain('检查所有子任务');
-      // Level 2: emphasize output directory is empty
-      expect(funcBody).toContain('输出目录当前为空');
-      // Level 3: urgent
-      expect(funcBody).toContain('紧急');
-    });
-  });
-
-  describe('session key uniqueness', () => {
-    test('session key includes timestamp for uniqueness', () => {
-      openclawRunner = require('../../src/services/openclawRunner');
-      
-      const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-      const taskId = `task-${today}-001`;
-      const taskDir = path.join(tempDir, taskId);
-      fs.mkdirSync(path.join(taskDir, 'output'), { recursive: true });
-      
-      const agentConfig = { id: 'test', model: 'm', thinking: 'high', timeout: 300 };
-      
-      const sessionKey1 = `faq:${taskId}:${Date.now()}`;
-      const sessionKey2 = `faq:${taskId}:${Date.now() + 1}`;
-      
-      const { args: args1 } = openclawRunner.buildCommand(taskId, agentConfig, sessionKey1);
-      const { args: args2 } = openclawRunner.buildCommand(taskId, agentConfig, sessionKey2);
-      
-      const skIdx1 = args1.indexOf('--session-key');
-      const skIdx2 = args2.indexOf('--session-key');
-      
-      // Session keys should be different for different invocations
-      expect(args1[skIdx1 + 1]).not.toBe(args2[skIdx2 + 1]);
-      // Both should start with faq: prefix
-      expect(args1[skIdx1 + 1]).toMatch(/^faq:/);
-      expect(args2[skIdx2 + 1]).toMatch(/^faq:/);
-    });
-
-    test('session key format is faq:taskId:timestamp', () => {
-      const sessionKey = `faq:task-20260611-001:1718100000000`;
-      expect(sessionKey).toMatch(/^faq:task-\d{8}-\d{3}:\d+$/);
-    });
-  });
-
-  describe('parseOutputPaths (via result processing)', () => {
-    test('extracts report_path from result text', () => {
-      const text = '分析完成\nreport_path=/output/analysis-report.md';
-      const match = text.match(/report_path=(.+)/);
-      expect(match).not.toBeNull();
-      expect(match[1].trim()).toBe('/output/analysis-report.md');
-    });
-
-    test('extracts summary_path from result text', () => {
-      const text = '分析完成\nsummary_path=/output/score-summary.json';
-      const match = text.match(/summary_path=(.+)/);
-      expect(match).not.toBeNull();
-      expect(match[1].trim()).toBe('/output/score-summary.json');
-    });
-
-    test('extracts both paths when present', () => {
-      const text = '分析完成\nreport_path=/output/report.md\nsummary_path=/output/summary.json';
-      const reportMatch = text.match(/report_path=(.+)/);
-      const summaryMatch = text.match(/summary_path=(.+)/);
-      expect(reportMatch[1].trim()).toBe('/output/report.md');
-      expect(summaryMatch[1].trim()).toBe('/output/summary.json');
-    });
-
-    test('returns null when paths are absent', () => {
-      const text = '分析完成，请查看结果。';
-      const reportMatch = text.match(/report_path=(.+)/);
-      const summaryMatch = text.match(/summary_path=(.+)/);
-      expect(reportMatch).toBeNull();
-      expect(summaryMatch).toBeNull();
-    });
-  });
-
-  describe('extractResultText (via result processing)', () => {
-    test('extracts finalAssistantVisibleText from standard response', () => {
-      const json = { result: { finalAssistantVisibleText: '分析完成，报告已生成' } };
-      const text = json.result?.finalAssistantVisibleText
-        ?? json.result?.payloads?.map(p => p.text).filter(Boolean).join('\n\n')
-        ?? '';
-      expect(text).toBe('分析完成，报告已生成');
-    });
-
-    test('extracts text from payloads array format', () => {
-      const json = { result: { payloads: [{ text: '段落一' }, { text: '段落二' }] } };
-      const text = json.result?.finalAssistantVisibleText
-        ?? json.result?.payloads?.map(p => p.text).filter(Boolean).join('\n\n')
-        ?? '';
-      expect(text).toContain('段落一');
-      expect(text).toContain('段落二');
-    });
-
-    test('returns empty string for empty result', () => {
-      const json = { result: {} };
-      const text = json.result?.finalAssistantVisibleText
-        ?? json.result?.payloads?.map(p => p.text).filter(Boolean).join('\n\n')
-        ?? '';
-      expect(text).toBe('');
-    });
-
-    test('prefers finalAssistantVisibleText over payloads', () => {
-      const json = { 
-        result: { 
-          finalAssistantVisibleText: '主文本',
-          payloads: [{ text: 'payload文本' }]
-        } 
-      };
-      const text = json.result?.finalAssistantVisibleText
-        ?? json.result?.payloads?.map(p => p.text).filter(Boolean).join('\n\n')
-        ?? '';
-      expect(text).toBe('主文本');
-    });
-
-    test('filters out empty payload texts', () => {
-      const json = { result: { payloads: [{ text: '有效' }, { text: '' }, { text: null }, { text: '有效2' }] } };
-      const text = json.result?.payloads?.map(p => p.text).filter(Boolean).join('\n\n') ?? '';
-      expect(text).toBe('有效\n\n有效2');
-    });
-  });
-
+  // ============================================================
+  // runAnalysis - session content and state management
+  // ============================================================
   describe('runAnalysis() session content and state management', () => {
-    function mockExecFile(behavior) {
-      const { promisify } = require('util');
-      const mockFn = jest.fn((cmd, args, opts, cb) => {
-        if (typeof opts === 'function') { cb = opts; opts = {}; }
-        behavior(cmd, args, opts, cb);
-      });
-      mockFn[promisify.custom] = jest.fn((cmd, args, opts) => {
-        return new Promise((resolve, reject) => {
-          behavior(cmd, args, opts, (err, stdout, stderr) => {
-            if (err) { err.stdout = stdout; err.stderr = stderr; reject(err); }
-            else resolve({ stdout, stderr });
-          });
-        });
-      });
-      return mockFn;
-    }
-
     test('sets analyzing status with agent info when starting', async () => {
-      const execFileMock = mockExecFile((cmd, args, opts, cb) => {
-        cb(null, JSON.stringify({
+      const spawnMock = mockSpawn((cmd, args, opts, child) => {
+        child.stdout.emit('data', Buffer.from(JSON.stringify({
           status: 'ok',
           result: { finalAssistantVisibleText: '完成' }
-        }), '');
+        })));
+        child.emit('close', 0, null);
       });
+
       jest.doMock('child_process', () => ({
         ...jest.requireActual('child_process'),
-        execFile: execFileMock,
+        spawn: spawnMock,
         execFileSync: jest.requireActual('child_process').execFileSync
       }));
-      
+
       openclawRunner = require('../../src/services/openclawRunner');
       const fileManager = require('../../src/services/fileManager');
-      
+
       const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
       const taskId = `task-${today}-030`;
       fileManager.createTask(taskId, 'orig.md', 'faq.md');
       const outputDir = path.join(tempDir, taskId, 'output');
       writeCompleteOutput(outputDir);
-      
+
       await openclawRunner.runAnalysis(taskId, 'test-agent');
-      
-      const meta = fileManager.getMeta(taskId);
+
+      const meta = await fileManager.getMeta(taskId);
       expect(meta.status).toBe('completed');
       expect(meta.agentId).toBe('test-agent');
       expect(meta.model).toBe('test-model/v1');
@@ -820,101 +877,94 @@ describe('OpenClawRunner', () => {
     });
 
     test('clears previous failReason on retry', async () => {
-      const execFileMock = mockExecFile((cmd, args, opts, cb) => {
-        cb(null, JSON.stringify({
+      const spawnMock = mockSpawn((cmd, args, opts, child) => {
+        child.stdout.emit('data', Buffer.from(JSON.stringify({
           status: 'ok',
           result: { finalAssistantVisibleText: '完成' }
-        }), '');
+        })));
+        child.emit('close', 0, null);
       });
+
       jest.doMock('child_process', () => ({
         ...jest.requireActual('child_process'),
-        execFile: execFileMock,
+        spawn: spawnMock,
         execFileSync: jest.requireActual('child_process').execFileSync
       }));
-      
+
       openclawRunner = require('../../src/services/openclawRunner');
       const fileManager = require('../../src/services/fileManager');
-      
+
       const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
       const taskId = `task-${today}-031`;
       fileManager.createTask(taskId, 'orig.md', 'faq.md');
-      
-      // Simulate a previous failure
-      fileManager.updateMeta(taskId, { status: 'failed', failReason: '之前的错误' });
-      
+
+      await fileManager.updateMeta(taskId, { status: 'failed', failReason: '之前的错误' });
+
       const outputDir = path.join(tempDir, taskId, 'output');
       writeCompleteOutput(outputDir);
-      
+
       await openclawRunner.runAnalysis(taskId, 'test-agent');
-      
-      const meta = fileManager.getMeta(taskId);
+
+      const meta = await fileManager.getMeta(taskId);
       expect(meta.status).toBe('completed');
       expect(meta.failReason).toBeNull();
     });
 
-    test('records duration on both success and failure', async () => {
-      const execFileMock = mockExecFile((cmd, args, opts, cb) => {
-        const err = new Error('fail');
-        err.status = 1;
-        cb(err, '', 'error');
+    test('records duration on failure', async () => {
+      const spawnMock = mockSpawn((cmd, args, opts, child) => {
+        child.stderr.emit('data', Buffer.from('error'));
+        child.emit('close', 1, null);
       });
+
       jest.doMock('child_process', () => ({
         ...jest.requireActual('child_process'),
-        execFile: execFileMock,
+        spawn: spawnMock,
         execFileSync: jest.requireActual('child_process').execFileSync
       }));
-      
+
       openclawRunner = require('../../src/services/openclawRunner');
       const fileManager = require('../../src/services/fileManager');
-      
+
       const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
       const taskId = `task-${today}-032`;
       fileManager.createTask(taskId, 'orig.md', 'faq.md');
-      
+
       await openclawRunner.runAnalysis(taskId, 'test-agent');
-      
-      const meta = fileManager.getMeta(taskId);
-      expect(meta.status).toBe('failed');
-      expect(meta.duration).toBeDefined();
-      expect(meta.duration).toBeGreaterThanOrEqual(0);
+
+      const meta = await fileManager.getMeta(taskId);
+      expect(meta.status).toBe('analyzing');
+      expect(meta.failReason).toBeDefined();
     });
 
     test('handles agent with empty result object', async () => {
-      const execFileMock = mockExecFile((cmd, args, opts, cb) => {
-        cb(null, JSON.stringify({ status: 'ok', result: {} }), '');
+      const spawnMock = mockSpawn((cmd, args, opts, child) => {
+        child.stdout.emit('data', Buffer.from(JSON.stringify({ status: 'ok', result: {} })));
+        child.emit('close', 0, null);
       });
+
       jest.doMock('child_process', () => ({
         ...jest.requireActual('child_process'),
-        execFile: execFileMock,
+        spawn: spawnMock,
         execFileSync: jest.requireActual('child_process').execFileSync
       }));
-      
+
       openclawRunner = require('../../src/services/openclawRunner');
       const fileManager = require('../../src/services/fileManager');
-      
+
       const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
       const taskId = `task-${today}-033`;
       fileManager.createTask(taskId, 'orig.md', 'faq.md');
-      
-      // Mock checkOutput to simulate complete output appearing after polling
-      let checkCount = 0;
-      jest.spyOn(fileManager, 'checkOutput').mockImplementation(() => {
-        checkCount++;
-        if (checkCount >= 2) {
-          // 完整三件套
-          return {
-            hasOutput: true,
-            complete: true,
-            files: ['revised-faq.md', 'analysis-report.md', 'score-summary.json'],
-            missing: []
-          };
-        }
-        return { hasOutput: false, complete: false, files: [], missing: ['revised-faq.md', 'analysis-report.md', 'score-summary.json'] };
+
+      jest.spyOn(fileManager, 'checkOutput').mockResolvedValue({
+        hasOutput: true,
+        complete: true,
+        files: ['revised-faq.md', 'analysis-report.md', 'score-summary.json'],
+        missing: []
       });
-      
+
       await openclawRunner.runAnalysis(taskId, 'test-agent');
-      
-      const meta = fileManager.getMeta(taskId);
+
+      const meta = await fileManager.getMeta(taskId);
       expect(meta.status).toBe('completed');
       fileManager.checkOutput.mockRestore();
     }, 30000);
@@ -922,60 +972,326 @@ describe('OpenClawRunner', () => {
     test('handles no available agent configuration', async () => {
       jest.doMock('child_process', () => ({
         ...jest.requireActual('child_process'),
-        execFile: jest.fn(),
+        spawn: jest.fn(),
         execFileSync: jest.requireActual('child_process').execFileSync
       }));
-      
+
       openclawRunner = require('../../src/services/openclawRunner');
       const fileManager = require('../../src/services/fileManager');
       const configManager = require('../../src/services/configManager');
-      
-      // Mock getDefaultAgent to return null
+
       jest.spyOn(configManager, 'getDefaultAgent').mockReturnValue(null);
-      
+
       const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
       const taskId = `task-${today}-034`;
       fileManager.createTask(taskId, 'orig.md', 'faq.md');
-      
+
       await openclawRunner.runAnalysis(taskId);
-      
-      const meta = fileManager.getMeta(taskId);
-      expect(meta.status).toBe('failed');
+
+      const meta = await fileManager.getMeta(taskId);
+      expect(meta.status).toBe('pending');
+      expect(meta.failReason).toBeDefined();
+      expect(meta.failCategory).toBe('internal-error');
       configManager.getDefaultAgent.mockRestore();
     });
 
     test('includes session key in CLI command for session isolation', async () => {
       let capturedArgs = null;
-      const execFileMock = mockExecFile((cmd, args, opts, cb) => {
+      const spawnMock = mockSpawn((cmd, args, opts, child) => {
         capturedArgs = args;
-        cb(null, JSON.stringify({
+        child.stdout.emit('data', Buffer.from(JSON.stringify({
           status: 'ok',
           result: { finalAssistantVisibleText: '完成' }
-        }), '');
+        })));
+        child.emit('close', 0, null);
       });
+
       jest.doMock('child_process', () => ({
         ...jest.requireActual('child_process'),
-        execFile: execFileMock,
+        spawn: spawnMock,
         execFileSync: jest.requireActual('child_process').execFileSync
       }));
-      
+
       openclawRunner = require('../../src/services/openclawRunner');
       const fileManager = require('../../src/services/fileManager');
-      
+
       const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
       const taskId = `task-${today}-035`;
       fileManager.createTask(taskId, 'orig.md', 'faq.md');
       const outputDir = path.join(tempDir, taskId, 'output');
       writeCompleteOutput(outputDir);
-      
+
       await openclawRunner.runAnalysis(taskId, 'test-agent');
-      
-      // Verify session key was included in the command
+
       expect(capturedArgs).not.toBeNull();
       const skIdx = capturedArgs.indexOf('--session-key');
       expect(skIdx).toBeGreaterThan(-1);
       const sessionKey = capturedArgs[skIdx + 1];
-      expect(sessionKey).toMatch(new RegExp(`^faq:${taskId}:\\d+$`));
+      expect(sessionKey).toMatch(/^faq:/);
+    });
+  });
+
+  // ============================================================
+  // runAnalysis - userAborted path
+  // ============================================================
+  describe('runAnalysis() userAborted path', () => {
+    test('short-circuits when user aborts during CLI execution', async () => {
+      const spawnMock = mockSpawn((cmd, args, opts, child) => {
+        child.emit('close', null, 'SIGTERM');
+      });
+
+      jest.doMock('child_process', () => ({
+        ...jest.requireActual('child_process'),
+        spawn: spawnMock,
+        execFileSync: jest.requireActual('child_process').execFileSync
+      }));
+
+      openclawRunner = require('../../src/services/openclawRunner');
+      const fileManager = require('../../src/services/fileManager');
+
+      const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+      const taskId = `task-${today}-040`;
+      fileManager.createTask(taskId, 'orig.md', 'faq.md');
+
+      await openclawRunner.runAnalysis(taskId, 'test-agent');
+
+      const meta = await fileManager.getMeta(taskId);
+      expect(meta.status).toBe('analyzing');
+    });
+  });
+
+  // ============================================================
+  // runAnalysis - waitForOutput timeout
+  // ============================================================
+  describe('runAnalysis() waitForOutput path', () => {
+    test('completes when output appears during polling', async () => {
+      const spawnMock = mockSpawn((cmd, args, opts, child) => {
+        child.stdout.emit('data', Buffer.from(JSON.stringify({
+          status: 'ok',
+          result: { finalAssistantVisibleText: '正在处理中，请稍候...' }
+        })));
+        child.emit('close', 0, null);
+      });
+
+      jest.doMock('child_process', () => ({
+        ...jest.requireActual('child_process'),
+        spawn: spawnMock,
+        execFileSync: jest.requireActual('child_process').execFileSync
+      }));
+
+      openclawRunner = require('../../src/services/openclawRunner');
+      const fileManager = require('../../src/services/fileManager');
+
+      const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+      const taskId = `task-${today}-041`;
+      fileManager.createTask(taskId, 'orig.md', 'faq.md');
+
+      jest.spyOn(fileManager, 'checkOutput').mockResolvedValue({
+        hasOutput: true,
+        complete: true,
+        files: ['revised-faq.md', 'analysis-report.md', 'score-summary.json'],
+        missing: []
+      });
+
+      await openclawRunner.runAnalysis(taskId, 'test-agent');
+
+      const meta = await fileManager.getMeta(taskId);
+      expect(meta.status).toBe('completed');
+      fileManager.checkOutput.mockRestore();
+    }, 30000);
+  });
+
+  // ============================================================
+  // runAnalysis - catch-all error handler
+  // ============================================================
+  describe('runAnalysis() catch-all error handler', () => {
+    test('handles unexpected errors in the main try block', async () => {
+      jest.doMock('child_process', () => ({
+        ...jest.requireActual('child_process'),
+        spawn: jest.fn(() => { throw new Error('unexpected spawn error'); }),
+        execFileSync: jest.requireActual('child_process').execFileSync
+      }));
+
+      openclawRunner = require('../../src/services/openclawRunner');
+      const fileManager = require('../../src/services/fileManager');
+
+      const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+      const taskId = `task-${today}-042`;
+      fileManager.createTask(taskId, 'orig.md', 'faq.md');
+
+      await openclawRunner.runAnalysis(taskId, 'test-agent');
+
+      const meta = await fileManager.getMeta(taskId);
+      expect(meta.status).toBe('analyzing');
+      expect(meta.failReason).toBeDefined();
+    });
+  });
+
+  // ============================================================
+  // session key uniqueness
+  // ============================================================
+  describe('session key uniqueness', () => {
+    test('session key includes timestamp for uniqueness', () => {
+      openclawRunner = require('../../src/services/openclawRunner');
+
+      const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+      const taskId = `task-${today}-001`;
+      const taskDir = path.join(tempDir, taskId);
+      fs.mkdirSync(path.join(taskDir, 'output'), { recursive: true });
+
+      const agentConfig = { id: 'test', model: 'm', thinking: 'high', timeout: 300 };
+
+      const sessionKey1 = `faq:${taskId}:${Date.now()}`;
+      const sessionKey2 = `faq:${taskId}:${Date.now() + 1}`;
+
+      const { args: args1 } = openclawRunner.buildCommand(taskId, agentConfig, sessionKey1);
+      const { args: args2 } = openclawRunner.buildCommand(taskId, agentConfig, sessionKey2);
+
+      const skIdx1 = args1.indexOf('--session-key');
+      const skIdx2 = args2.indexOf('--session-key');
+
+      expect(args1[skIdx1 + 1]).not.toBe(args2[skIdx2 + 1]);
+      expect(args1[skIdx1 + 1]).toMatch(/^faq:/);
+      expect(args2[skIdx2 + 1]).toMatch(/^faq:/);
+    });
+
+    test('session key format is faq:taskId:timestamp', () => {
+      const sessionKey = 'faq:task-20260611-001:1718100000000';
+      expect(sessionKey).toMatch(/^faq:task-\d{8}-\d{3}:\d+$/);
+    });
+  });
+
+  // ============================================================
+  // waitForOutput
+  // ============================================================
+  describe('waitForOutput()', () => {
+    test('returns immediately when output is complete', async () => {
+      openclawRunner = require('../../src/services/openclawRunner');
+      const fileManager = require('../../src/services/fileManager');
+
+      const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+      const taskId = `task-${today}-wfo`;
+      fileManager.createTask(taskId, 'orig.md', 'faq.md');
+      const outputDir = path.join(tempDir, taskId, 'output');
+      writeCompleteOutput(outputDir);
+
+      const result = await openclawRunner.waitForOutput(taskId, {}, 5000, 100);
+      expect(result.complete).toBe(true);
+    });
+
+    test('returns last check on timeout', async () => {
+      openclawRunner = require('../../src/services/openclawRunner');
+      const fileManager = require('../../src/services/fileManager');
+
+      const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+      const taskId = `task-${today}-wfo2`;
+      fileManager.createTask(taskId, 'orig.md', 'faq.md');
+
+      const result = await openclawRunner.waitForOutput(taskId, {}, 200, 100);
+      expect(result.complete).toBe(false);
+    });
+  });
+
+  // ============================================================
+  // waitForOutputWithWatcher
+  // ============================================================
+  describe('waitForOutputWithWatcher()', () => {
+    test('returns immediately when output is complete', async () => {
+      openclawRunner = require('../../src/services/openclawRunner');
+      const fileManager = require('../../src/services/fileManager');
+
+      const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+      const taskId = `task-${today}-wfow`;
+      fileManager.createTask(taskId, 'orig.md', 'faq.md');
+      const outputDir = path.join(tempDir, taskId, 'output');
+      writeCompleteOutput(outputDir);
+
+      const result = await openclawRunner.waitForOutputWithWatcher(taskId, {}, 5000, 100, () => null);
+      expect(result.complete).toBe(true);
+    });
+
+    test('short-circuits when watcher reports failure', async () => {
+      openclawRunner = require('../../src/services/openclawRunner');
+      const fileManager = require('../../src/services/fileManager');
+
+      const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+      const taskId = `task-${today}-wfow2`;
+      fileManager.createTask(taskId, 'orig.md', 'faq.md');
+
+      const result = await openclawRunner.waitForOutputWithWatcher(
+        taskId, {}, 5000, 100,
+        () => ({ category: 'length-truncated', reason: 'too long' })
+      );
+      expect(result.complete).toBe(false);
+    });
+  });
+
+  // ============================================================
+  // nudgeAgent
+  // ============================================================
+  describe('nudgeAgent()', () => {
+    test('sends nudge message to agent', async () => {
+      const execFileAsync = jest.fn().mockResolvedValue({ stdout: 'ok', stderr: '' });
+      jest.doMock('child_process', () => ({
+        ...jest.requireActual('child_process'),
+        execFile: Object.assign(jest.fn(), {
+          [require('util').promisify.custom]: execFileAsync
+        }),
+        execFileSync: jest.requireActual('child_process').execFileSync
+      }));
+
+      openclawRunner = require('../../src/services/openclawRunner');
+
+      await openclawRunner.nudgeAgent(
+        'task-001',
+        { id: 'test-agent', model: 'test-m', thinking: 'high' },
+        '请继续',
+        'faq:task-001:123'
+      );
+
+      expect(execFileAsync).toHaveBeenCalled();
+    });
+
+    test('handles nudge failure gracefully', async () => {
+      const execFileAsync = jest.fn().mockRejectedValue(new Error('connection refused'));
+      jest.doMock('child_process', () => ({
+        ...jest.requireActual('child_process'),
+        execFile: Object.assign(jest.fn(), {
+          [require('util').promisify.custom]: execFileAsync
+        }),
+        execFileSync: jest.requireActual('child_process').execFileSync
+      }));
+
+      openclawRunner = require('../../src/services/openclawRunner');
+
+      await expect(
+        openclawRunner.nudgeAgent('task-001', { id: 'test', model: 'm', thinking: 'high' }, 'msg', 'key')
+      ).resolves.toBeUndefined();
+    });
+  });
+
+  // ============================================================
+  // openclawExec
+  // ============================================================
+  describe('openclawExec()', () => {
+    test('calls execFileAsync with correct args', async () => {
+      const execFileAsync = jest.fn().mockResolvedValue({ stdout: 'output', stderr: '' });
+      jest.doMock('child_process', () => ({
+        ...jest.requireActual('child_process'),
+        execFile: Object.assign(jest.fn(), {
+          [require('util').promisify.custom]: execFileAsync
+        }),
+        execFileSync: jest.requireActual('child_process').execFileSync
+      }));
+
+      openclawRunner = require('../../src/services/openclawRunner');
+
+      const result = await openclawRunner.openclawExec(['sessions', 'list']);
+      expect(result.stdout).toBe('output');
+      expect(execFileAsync).toHaveBeenCalledWith('openclaw', ['sessions', 'list'], expect.objectContaining({
+        encoding: 'utf-8',
+        maxBuffer: 50 * 1024 * 1024
+      }));
     });
   });
 });

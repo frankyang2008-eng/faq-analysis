@@ -3,6 +3,7 @@ const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
 const { execSync } = require('child_process');
+const log = require('../utils/logger').createLogger('upload');
 const fileManager = require('../services/fileManager');
 const config = require('../utils/config');
 const { validateTaskId } = require('../middleware/validate');
@@ -41,7 +42,7 @@ function checkDiskSpace(minMB = 500) {
     const availableMB = parseInt(parts[3]);
     return availableMB >= minMB;
   } catch (e) {
-    console.error('Disk space check failed:', e.message);
+    log.error('Disk space check failed:', e.message);
     return true; // 检查失败不阻断
   }
 }
@@ -155,12 +156,12 @@ router.post('/', upload.fields([
       };
     } catch (refErr) {
       // 图片检测失败不阻断任务创建
-      console.error('Image refs detection error:', refErr);
+      log.error('Image refs detection error:', refErr);
     }
 
     res.json({ success: true, task: meta, imageRefs });
   } catch (err) {
-    console.error('Upload error:', err);
+    log.error('Upload error:', err);
     const message = err.message && err.message.includes('File type not allowed') 
       ? err.message 
       : 'Upload failed';
@@ -169,10 +170,10 @@ router.post('/', upload.fields([
 });
 
 // POST /api/upload/:taskId/images - 上传图片
-router.post('/:taskId/images', validateTaskId, upload.array('images', 100), (req, res) => {
+router.post('/:taskId/images', validateTaskId, upload.array('images', 100), async (req, res) => {
   try {
     const { taskId } = req.params;
-    const meta = fileManager.getMeta(taskId);
+    const meta = await fileManager.getMeta(taskId);
     if (!meta) return res.status(404).json({ error: '任务不存在' });
 
     const taskDir = fileManager.getTaskDir(taskId);
@@ -218,20 +219,20 @@ router.post('/:taskId/images', validateTaskId, upload.array('images', 100), (req
 
     // 更新图片计数
     const totalImages = fileManager.countImages(taskId);
-    fileManager.updateMeta(taskId, { imageCount: totalImages });
+    await fileManager.updateMeta(taskId, { imageCount: totalImages });
 
     res.json({ success: true, imageCount: totalImages });
   } catch (err) {
-    console.error('Image upload error:', err);
+    log.error('Image upload error:', err);
     res.status(500).json({ error: '图片上传失败: ' + err.message });
   }
 });
 
 // GET /api/upload/:taskId/images/validate - 验证图片完整性
-router.get('/:taskId/images/validate', validateTaskId, (req, res) => {
+router.get('/:taskId/images/validate', validateTaskId, async (req, res) => {
   try {
     const { taskId } = req.params;
-    const meta = fileManager.getMeta(taskId);
+    const meta = await fileManager.getMeta(taskId);
     if (!meta) return res.status(404).json({ error: '任务不存在' });
 
     const result = fileManager.validateImageCompleteness(taskId);
@@ -242,7 +243,7 @@ router.get('/:taskId/images/validate', validateTaskId, (req, res) => {
       total: result.total
     });
   } catch (err) {
-    console.error('Validate images error:', err);
+    log.error('Validate images error:', err);
     res.status(500).json({ error: '验证失败: ' + err.message });
   }
 });

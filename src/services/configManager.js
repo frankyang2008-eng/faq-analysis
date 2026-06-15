@@ -1,17 +1,21 @@
 'use strict';
 
 const fs = require('fs');
+const fsPromises = require('fs').promises;
 const path = require('path');
+const log = require('../utils/logger').createLogger('configManager');
 const config = require('../utils/config');
 
 const CONFIG_FILE = path.join(config.configDir, 'agents.json');
 const lockFile = CONFIG_FILE + '.lock';
 
+const STALE_LOCK_MS = 30000;
+
 // OpenClaw runtime 配置文件（容器内路径）
 // 用户在 FAQ-V2 设置 UI 修改 model/thinking 时，必须同步到这个文件
 // 否则 OpenClaw Control UI 显示的 agent 默认值仍是旧值
 const OPENCLAW_JSON = process.env.OPENCLAW_CONFIG_FILE
-  || '/home/node/.openclaw/openclaw.json';
+  || path.join(process.env.HOME || '/home/node', '.openclaw', 'openclaw.json');
 
 /**
  * Agent 配置 Schema 验证
@@ -45,27 +49,37 @@ function validateAgentConfig(agent) {
 }
 
 /**
- * 获取文件锁（简单 busy-wait 实现）
+ * 获取文件锁（异步实现，不阻塞事件循环）
+ * 使用 fs.promises.writeFile + 'wx' flag 实现原子性锁获取
+ * 锁超过 STALE_LOCK_MS 未释放视为过期，自动清理
  * @param {number} maxWaitMs - 最大等待毫秒数
  */
-function acquireLock(maxWaitMs = 5000) {
+async function acquireLock(maxWaitMs = 5000) {
   const start = Date.now();
-  while (fs.existsSync(lockFile)) {
-    if (Date.now() - start > maxWaitMs) {
-      throw new Error('Config file lock timeout');
+  while (Date.now() - start < maxWaitMs) {
+    try {
+      await fsPromises.writeFile(lockFile, String(process.pid), { flag: 'wx' });
+      return;
+    } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+      try {
+        const stat = await fsPromises.stat(lockFile);
+        if (Date.now() - stat.mtimeMs > STALE_LOCK_MS) {
+          await fsPromises.unlink(lockFile).catch(() => {});
+          continue;
+        }
+      } catch (_) {}
+      await new Promise(r => setTimeout(r, 50));
     }
-    // busy wait 50ms
-    const end = Date.now() + 50;
-    while (Date.now() < end) {}
   }
-  fs.writeFileSync(lockFile, process.pid.toString());
+  throw new Error('Config file lock timeout');
 }
 
 /**
  * 释放文件锁
  */
-function releaseLock() {
-  try { fs.unlinkSync(lockFile); } catch (e) {}
+async function releaseLock() {
+  try { await fsPromises.unlink(lockFile); } catch (e) {}
 }
 
 /**
@@ -90,39 +104,32 @@ function getConfig() {
  * 保存完整配置对象（内部使用，带锁和备份）
  * 写入失败时抛出语义化错误，便于上层（路由）转化为友好提示
  */
-function _saveConfig(configObj) {
-  // 写入前预检：明确捕获权限问题，给出可操作的修复指引
-  // 背景：宿主机 root 用户调试时（mv/cp）会污染 bind mount 文件 owner，
-  //       导致容器内 node(uid=1000) 写入失败 EACCES
+async function _saveConfig(configObj) {
   try {
-    fs.accessSync(CONFIG_FILE, fs.constants.W_OK);
+    await fsPromises.access(CONFIG_FILE, fs.constants.W_OK);
   } catch (accessErr) {
     if (accessErr && accessErr.code === 'EACCES') {
       const hint = `配置文件无写权限：${CONFIG_FILE}。`
-        + ` 请在宿主机执行：chown 1000:1000 <bind mount 路径>/agents.json`
+        + ` 请在宿主机执行：chown ${process.getuid()}:${process.getgid()} <bind mount 路径>/agents.json`
         + `（如 /usrdata/faq-v2/data/config/agents.json）`;
       const err = new Error(hint);
       err.code = 'EACCES_CONFIG';
       err.path = CONFIG_FILE;
       throw err;
     }
-    // 其他错误（如文件不存在）走正常写入分支让 fs.writeFileSync 报告
   }
 
-  acquireLock();
+  await acquireLock();
   try {
     backupConfig();
     fs.writeFileSync(CONFIG_FILE, JSON.stringify(configObj, null, 2) + '\n', 'utf-8');
   } finally {
-    releaseLock();
+    await releaseLock();
   }
-  // 双向同步：把 agents.json 中的 model/thinking/timeout 写回 openclaw.json
-  // 让 OpenClaw Control UI 显示的 agent 默认值与 FAQ-V2 设置 UI 一致
-  // 此操作失败不影响主流程（仅打印 warn）
   try {
     _syncToOpenclawJson(configObj.agents || []);
   } catch (syncErr) {
-    console.warn(`[configManager] 同步 openclaw.json 失败（不影响主流程）: ${syncErr.message}`);
+    log.warn(`[configManager] 同步 openclaw.json 失败（不影响主流程）: ${syncErr.message}`);
   }
 }
 
@@ -181,7 +188,7 @@ function _syncToOpenclawJson(agents) {
       encoding: 'utf-8',
       timeout: 5000
     });
-    console.log(`[configManager] openclaw.json 已同步 (${touched} 字段, schema valid)`);
+    log.info(`[configManager] openclaw.json 已同步 (${touched} 字段, schema valid)`);
   } catch (e) {
     // schema 校验失败 → 立即回滚，避免容器重启时 Gateway 启动失败
     fs.writeFileSync(OPENCLAW_JSON, backup, 'utf-8');
@@ -224,11 +231,10 @@ function getDefaultAgent() {
 /**
  * 保存完整 agents 数组（保留其他配置字段不变）
  */
-function saveAgents(agents) {
+async function saveAgents(agents) {
   if (!Array.isArray(agents) || agents.length === 0) {
     throw new Error('agents 数组不能为空');
   }
-  // R: id 唯一性保护（防止两个 agent 撞 id 导致 .find() 永远命中第一条）
   const seen = new Set();
   const dups = [];
   for (const a of agents) {
@@ -239,13 +245,10 @@ function saveAgents(agents) {
   if (dups.length > 0) {
     throw new Error(`Agent id 重复: ${[...new Set(dups)].join(', ')}。同 id 不允许多条配置`);
   }
-  // default=true 至多一个（多个 default 时，让 getDefaultAgent 行为不可预期）
   const defaultCount = agents.filter(a => a.default === true).length;
   if (defaultCount > 1) {
     throw new Error(`只能设置一个默认 Agent，当前有 ${defaultCount} 个 default=true`);
   }
-  // R: 每个 agent.id 必须在 OpenClaw agents.list[] 中注册
-  // 否则 openclaw CLI 报 "Unknown agent id"，导致 sessions tail 等命令全部失败
   const registered = _getRegisteredOpenClawAgentIds();
   if (registered !== null) {
     const unknown = agents.map(a => a.id).filter(id => !registered.includes(id));
@@ -259,7 +262,7 @@ function saveAgents(agents) {
   }
   const cfg = getConfig();
   cfg.agents = agents;
-  _saveConfig(cfg);
+  await _saveConfig(cfg);
 }
 
 /**
@@ -274,7 +277,7 @@ function _getRegisteredOpenClawAgentIds() {
     const list = data && data.agents && Array.isArray(data.agents.list) ? data.agents.list : [];
     return list.map(a => a && a.id).filter(Boolean);
   } catch (err) {
-    console.warn(`[configManager] 读取 openclaw.json 失败，跳过 agent id 注册校验: ${err.message}`);
+    log.warn(`[configManager] 读取 openclaw.json 失败，跳过 agent id 注册校验: ${err.message}`);
     return null;
   }
 }
@@ -282,12 +285,11 @@ function _getRegisteredOpenClawAgentIds() {
 /**
  * 添加一个 Agent（自动去重 id，带 schema 验证）
  */
-function addAgent(agent) {
+async function addAgent(agent) {
   if (!agent || !agent.id) {
     throw new Error('Agent 必须包含有效的 id');
   }
 
-  // Schema 验证
   const validationErrors = validateAgentConfig(agent);
   if (validationErrors.length > 0) {
     throw new Error(`Agent 配置验证失败: ${validationErrors.join('; ')}`);
@@ -295,11 +297,9 @@ function addAgent(agent) {
 
   const cfg = getConfig();
   const agents = cfg.agents || [];
-  // 去重：如果已存在相同 id 则抛出错误
   if (agents.some(a => a.id === agent.id)) {
     throw new Error(`Agent id "${agent.id}" 已存在`);
   }
-  // R: agent.id 必须在 OpenClaw agents.list[] 中注册
   const registered = _getRegisteredOpenClawAgentIds();
   if (registered !== null && !registered.includes(agent.id)) {
     throw new Error(
@@ -310,14 +310,14 @@ function addAgent(agent) {
   }
   agents.push(agent);
   cfg.agents = agents;
-  _saveConfig(cfg);
+  await _saveConfig(cfg);
   return agent;
 }
 
 /**
  * 更新指定 Agent 的字段（带 schema 验证）
  */
-function updateAgent(id, data) {
+async function updateAgent(id, data) {
   if (!id) throw new Error('Agent id 不能为空');
   const cfg = getConfig();
   const agents = cfg.agents || [];
@@ -325,10 +325,8 @@ function updateAgent(id, data) {
   if (index === -1) {
     throw new Error(`Agent "${id}" 不存在`);
   }
-  // 合并字段，不允许修改 id
   const merged = { ...agents[index], ...data, id };
 
-  // Schema 验证
   const validationErrors = validateAgentConfig(merged);
   if (validationErrors.length > 0) {
     throw new Error(`Agent 配置验证失败: ${validationErrors.join('; ')}`);
@@ -336,14 +334,14 @@ function updateAgent(id, data) {
 
   agents[index] = merged;
   cfg.agents = agents;
-  _saveConfig(cfg);
+  await _saveConfig(cfg);
   return agents[index];
 }
 
 /**
  * 删除指定 Agent（不允许删除最后一个）
  */
-function deleteAgent(id) {
+async function deleteAgent(id) {
   if (!id) throw new Error('Agent id 不能为空');
   const cfg = getConfig();
   const agents = cfg.agents || [];
@@ -356,7 +354,7 @@ function deleteAgent(id) {
   }
   agents.splice(index, 1);
   cfg.agents = agents;
-  _saveConfig(cfg);
+  await _saveConfig(cfg);
 }
 
 /**

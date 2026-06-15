@@ -27,7 +27,7 @@
 ## 执行约束（与 SKILL.md 红线对齐）
 
 ### A. 信息源唯一性
-- ✅ 允许读：`{task-dir}/` 下全部文件 + `~/.openclaw/skills/faq-analysis/SKILL.md`
+- ✅ 允许读：`{task-dir}/` 下全部文件 + `/home/node/.openclaw/skills/faq-analysis/SKILL.md`
 - ❌ 禁止读：任务目录之外的文档；其他 agent 工作区
 - ❌ 禁止用：网络工具读取**非图片资源**（HTML/JSON/API/文本/网页等）
 - ❌ 禁止用：预训练知识做事实判断
@@ -84,7 +84,7 @@
 - ❌ 委派子任务 / spawn 子 agent
 - ❌ 泄露 API key/凭证
 - ✅ 写入：仅 `{task-dir}/output/`
-- ✅ 读取：`{task-dir}/` + `~/.openclaw/skills/faq-analysis/SKILL.md`
+- ✅ 读取：`{task-dir}/` + `/home/node/.openclaw/skills/faq-analysis/SKILL.md`
 
 ---
 

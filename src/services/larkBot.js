@@ -1,5 +1,6 @@
 const lark = require('@larksuiteoapi/node-sdk');
 const config = require('../utils/config');
+const log = require('../utils/logger').createLogger('larkBot');
 
 class LarkBot {
   constructor() {
@@ -9,7 +10,7 @@ class LarkBot {
 
   _init() {
     if (!config.lark.appId || !config.lark.appSecret) {
-      console.warn('[LarkBot] 飞书配置未设置，消息发送功能将不可用');
+      log.warn('[LarkBot] 飞书配置未设置，消息发送功能将不可用');
       return;
     }
 
@@ -22,7 +23,7 @@ class LarkBot {
 
   async sendMessage(content) {
     if (!this.client) {
-      console.warn('[LarkBot] 客户端未初始化，跳过消息发送');
+      log.warn('[LarkBot] 客户端未初始化，跳过消息发送');
       return { success: false, error: '飞书配置未设置' };
     }
 
@@ -46,14 +47,14 @@ class LarkBot {
       });
 
       if (response.code === 0) {
-        console.log('[LarkBot] 消息发送成功:', response.data.message_id);
+        log.info('[LarkBot] 消息发送成功:', response.data.message_id);
         return { success: true, messageId: response.data.message_id };
       } else {
-        console.error('[LarkBot] 消息发送失败:', response.msg);
+        log.error('[LarkBot] 消息发送失败:', response.msg);
         return { success: false, error: response.msg };
       }
     } catch (err) {
-      console.error('[LarkBot] 发送异常:', err.message);
+      log.error('[LarkBot] 发送异常:', err.message);
       return { success: false, error: err.message };
     }
   }

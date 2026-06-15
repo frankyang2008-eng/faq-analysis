@@ -8,6 +8,7 @@ const crypto = require('crypto');
 const fileManager = require('./fileManager');
 const configManager = require('./configManager');
 const config = require('../utils/config');
+const log = require('../utils/logger').createLogger('openclawRunner');
 const queueManager = require('./queueManager');
 const trajectoryWatcher = require('./trajectoryWatcher');
 
@@ -113,12 +114,12 @@ async function nudgeAgent(taskId, agentConfig, message, sessionKey) {
     '--timeout', '120'
   ];
   try {
-    console.log(`${LOG_PREFIX} 发送催促消息到 session faq:${taskId}`);
+    log.info(`${LOG_PREFIX} 发送催促消息到 session faq:${taskId}`);
     await openclawExec(args, { timeout: 180000 }); // 3 分钟硬超时
-    console.log(`${LOG_PREFIX} 催促消息已发送并返回`);
+    log.info(`${LOG_PREFIX} 催促消息已发送并返回`);
   } catch (e) {
     // 催促失败不影响主流程，仅记录
-    console.log(`${LOG_PREFIX} 催促消息发送异常（非致命）: ${e.message?.slice(0, 200)}`);
+    log.info(`${LOG_PREFIX} 催促消息发送异常（非致命）: ${e.message?.slice(0, 200)}`);
   }
 }
 
@@ -135,57 +136,51 @@ async function waitForOutput(taskId, _agentConfig, maxWaitMs = 1800000, interval
 
   while (Date.now() - startWait < maxWaitMs) {
     await new Promise(r => setTimeout(r, intervalMs));
-    const check = fileManager.checkOutput(taskId);
+    const check = await fileManager.checkOutput(taskId);
     if (check.complete) {
-      console.log(`${LOG_PREFIX} 轮询检测到完整输出: ${check.files.join(', ')}`);
+      log.info(`${LOG_PREFIX} 轮询检测到完整输出: ${check.files.join(', ')}`);
       return check;
     }
     if (check.hasOutput) {
       // 有部分产物但未完整：仍需继续等待，记录缺失项以便观测
-      console.log(`${LOG_PREFIX} 已有部分产物 [${check.files.join(', ')}]，仍缺 [${check.missing.join(', ')}]，继续等待...`);
+      log.info(`${LOG_PREFIX} 已有部分产物 [${check.files.join(', ')}]，仍缺 [${check.missing.join(', ')}]，继续等待...`);
     }
 
     const elapsed = Math.round((Date.now() - startWait) / 1000);
-    console.log(`${LOG_PREFIX} 等待输出文件... (${elapsed}s/${Math.round(maxWaitMs/1000)}s)`);
+    log.info(`${LOG_PREFIX} 等待输出文件... (${elapsed}s/${Math.round(maxWaitMs/1000)}s)`);
   }
   // 超时：返回最后一次检查结果（可能 hasOutput=true 但 complete=false）
-  return fileManager.checkOutput(taskId);
+  return await fileManager.checkOutput(taskId);
 }
 
 /**
  * waitForOutput 的 watcher 感知版本
  * 在轮询过程中，如果 watcher 报告失败终态，立刻返回（不再等满 maxWaitMs）
- *
- * @param {string} taskId
- * @param {object} _agentConfig
- * @param {number} maxWaitMs
- * @param {number} intervalMs
- * @param {Function} getWatcherTerminal - 返回当前 watcherTerminal 对象（实时取值）
  */
 async function waitForOutputWithWatcher(taskId, _agentConfig, maxWaitMs, intervalMs, getWatcherTerminal) {
   const startWait = Date.now();
   while (Date.now() - startWait < maxWaitMs) {
     await new Promise(r => setTimeout(r, intervalMs));
-    const check = fileManager.checkOutput(taskId);
+    const check = await fileManager.checkOutput(taskId);
     if (check.complete) {
-      console.log(`${LOG_PREFIX} 轮询检测到完整输出: ${check.files.join(', ')}`);
+      log.info(`${LOG_PREFIX} 轮询检测到完整输出: ${check.files.join(', ')}`);
       return check;
     }
     // 关键改进：每次轮询都检查 watcher 终态，命中失败立即返回
     const watcher = typeof getWatcherTerminal === 'function' ? getWatcherTerminal() : null;
     const earlyFail = checkWatcherShortCircuit(watcher);
     if (earlyFail) {
-      console.warn(`${LOG_PREFIX} 任务 ${taskId}: 轮询过程中 watcher 报告失败 (${earlyFail.category})，提前返回`);
+      log.warn(`${LOG_PREFIX} 任务 ${taskId}: 轮询过程中 watcher 报告失败 (${earlyFail.category})，提前返回`);
       // 返回 check，让主流程统一处理（fail + recordTerminal）
       return check;
     }
     if (check.hasOutput) {
-      console.log(`${LOG_PREFIX} 已有部分产物 [${check.files.join(', ')}]，仍缺 [${check.missing.join(', ')}]，继续等待...`);
+      log.info(`${LOG_PREFIX} 已有部分产物 [${check.files.join(', ')}]，仍缺 [${check.missing.join(', ')}]，继续等待...`);
     }
     const elapsed = Math.round((Date.now() - startWait) / 1000);
-    console.log(`${LOG_PREFIX} 等待输出文件... (${elapsed}s/${Math.round(maxWaitMs/1000)}s)`);
+    log.info(`${LOG_PREFIX} 等待输出文件... (${elapsed}s/${Math.round(maxWaitMs/1000)}s)`);
   }
-  return fileManager.checkOutput(taskId);
+  return await fileManager.checkOutput(taskId);
 }
 
 /**
@@ -205,10 +200,10 @@ function checkWatcherShortCircuit(watcherTerminal) {
  * 把 watcher 报告的终态写入 meta.json 的失败原因字段
  * 让前端 / 用户可以看到精确的失败分类
  */
-function recordTerminalToMeta(taskId, watcherTerminal, outputCheck) {
+async function recordTerminalToMeta(taskId, watcherTerminal, outputCheck) {
   if (!watcherTerminal) return;
   try {
-    fileManager.updateMeta(taskId, {
+    await fileManager.updateMeta(taskId, {
       failCategory: watcherTerminal.category,
       failReason: watcherTerminal.reason,
       terminalError: watcherTerminal.raw && watcherTerminal.raw.data ? watcherTerminal.raw.data.terminalError : null,
@@ -216,7 +211,7 @@ function recordTerminalToMeta(taskId, watcherTerminal, outputCheck) {
       missingOutputs: outputCheck && outputCheck.missing ? outputCheck.missing : []
     });
   } catch (e) {
-    console.warn(`${LOG_PREFIX} 写入 watcher 终态到 meta 失败（已忽略）: ${e.message}`);
+    log.warn(`${LOG_PREFIX} 写入 watcher 终态到 meta 失败（已忽略）: ${e.message}`);
   }
 }
 
@@ -316,13 +311,13 @@ function abortTask(taskId) {
   try {
     entry.userAborted = true;
     entry.child.kill('SIGTERM');
-    console.log(`${LOG_PREFIX} 任务 ${taskId}: 已发送 SIGTERM 到子进程 PID=${entry.child.pid}`);
+    log.info(`${LOG_PREFIX} 任务 ${taskId}: 已发送 SIGTERM 到子进程 PID=${entry.child.pid}`);
     // 5 秒后若仍未退出，发 SIGKILL
     setTimeout(() => {
       if (_runningChildren.has(taskId)) {
         try {
           entry.child.kill('SIGKILL');
-          console.warn(`${LOG_PREFIX} 任务 ${taskId}: SIGTERM 后 5s 仍存活，已发送 SIGKILL`);
+          log.warn(`${LOG_PREFIX} 任务 ${taskId}: SIGTERM 后 5s 仍存活，已发送 SIGKILL`);
         } catch (_) {}
       }
     }, 5000);
@@ -440,6 +435,8 @@ function extractResultText(json) {
  */
 async function runAnalysis(taskId, agentId) {
   const startTime = Date.now();
+  let watcherHandle = null;
+  let watcherStartPoll = null;
 
   try {
     // 获取 agent 配置
@@ -463,7 +460,7 @@ async function runAnalysis(taskId, agentId) {
     const sessionKey = `faq:${taskId}:${Date.now()}-${crypto.randomUUID().slice(0, 8)}`;
 
     // 更新状态为 analyzing（清除旧的失败原因）
-    fileManager.updateMeta(taskId, {
+    await fileManager.updateMeta(taskId, {
       status: 'analyzing',
       triggeredAt: new Date().toISOString(),
       agentId: agentConfig.id,
@@ -474,14 +471,13 @@ async function runAnalysis(taskId, agentId) {
       terminalError: null
     });
 
-    console.log(`${LOG_PREFIX} 开始分析任务 ${taskId}，使用 Agent: ${agentConfig.id} (${agentConfig.model})`);
+    log.info(`${LOG_PREFIX} 开始分析任务 ${taskId}，使用 Agent: ${agentConfig.id} (${agentConfig.model})`);
 
     // ============================================
     // 启动 trajectory watcher（旁路只读，不影响主流程）
     // 收益：实时识别 length 截断 / non_deliverable 等终态，5 秒内回写 meta
     // 失败回退：watcher 任何错误都不抛出，主流程仍走 fileManager 文件轮询
     // ============================================
-    let watcherHandle = null;
     let watcherTerminal = null; // 由 watcher 设置，主流程在判定完成时使用
     if (ENABLE_TRAJECTORY_WATCHER) {
       try {
@@ -492,21 +488,20 @@ async function runAnalysis(taskId, agentId) {
         // 立刻尝试一次（CLI 还没启动，多半找不到，没关系）；watcher 正式启动会在 CLI 之后
         const _preview = trajectoryWatcher.findTrajectoryBySessionKey(sessionsDir, sessionKey);
         if (_preview) {
-          console.log(`${LOG_PREFIX} 任务 ${taskId}: 已发现旧 trajectory（可能是同 sessionKey 重跑）: ${_preview}`);
+          log.info(`${LOG_PREFIX} 任务 ${taskId}: 已发现旧 trajectory（可能是同 sessionKey 重跑）: ${_preview}`);
         }
         // watcher 在 CLI 启动后再正式起，因为 sessionId 文件需要等 OpenClaw 创建
       } catch (e) {
-        console.warn(`${LOG_PREFIX} trajectory watcher 初始化失败，回退到文件轮询: ${e.message}`);
+        log.warn(`${LOG_PREFIX} trajectory watcher 初始化失败，回退到文件轮询: ${e.message}`);
       }
     }
 
     // 构造命令
     const { cmd, args } = buildCommand(taskId, agentConfig, sessionKey);
-    console.log(`${LOG_PREFIX} 执行命令: ${cmd} ${args.join(' ')}`);
+    log.info(`${LOG_PREFIX} 执行命令: ${cmd} ${args.join(' ')}`);
 
     // 启动 trajectory watcher：在 CLI 启动后短延迟开始扫描 sessions 目录
     // 这里用一个轻量轮询：每 2 秒扫描 sessionsDir，找到 sessionKey 匹配的文件后挂 watcher
-    let watcherStartPoll = null;
     if (ENABLE_TRAJECTORY_WATCHER) {
       const sessionsDir = path.join(TRAJECTORY_BASE_DIR, agentConfig.id, 'sessions');
       let elapsed = 0;
@@ -525,17 +520,17 @@ async function runAnalysis(taskId, agentId) {
         if (!trajPath) return;
         try {
           watcherHandle = trajectoryWatcher.watch({ trajectoryPath: trajPath, taskId });
-          console.log(`${LOG_PREFIX} 任务 ${taskId}: trajectory watcher 已挂载 -> ${trajPath}`);
+          log.info(`${LOG_PREFIX} 任务 ${taskId}: trajectory watcher 已挂载 -> ${trajPath}`);
           watcherHandle.on('terminal', (terminal) => {
             // 缓存终态供主流程使用；不立刻 fail/complete，让主流程统一收口
             watcherTerminal = terminal;
-            console.log(`${LOG_PREFIX} 任务 ${taskId}: watcher 检测到终态 category=${terminal.category} reason="${terminal.reason}"`);
+            log.info(`${LOG_PREFIX} 任务 ${taskId}: watcher 检测到终态 category=${terminal.category} reason="${terminal.reason}"`);
           });
           watcherHandle.on('error', (err) => {
-            console.warn(`${LOG_PREFIX} 任务 ${taskId}: watcher 错误（已忽略，回退主流程）: ${err.message}`);
+            log.warn(`${LOG_PREFIX} 任务 ${taskId}: watcher 错误（已忽略，回退主流程）: ${err.message}`);
           });
         } catch (e) {
-          console.warn(`${LOG_PREFIX} 任务 ${taskId}: watcher 挂载失败（已忽略）: ${e.message}`);
+          log.warn(`${LOG_PREFIX} 任务 ${taskId}: watcher 挂载失败（已忽略）: ${e.message}`);
         }
       }, pollIntervalMs);
     }
@@ -549,7 +544,7 @@ async function runAnalysis(taskId, agentId) {
       stderr = cliResult.stderr;
       // userAborted 短路：用户主动取消时，直接释放槽位（meta 已被 abort 路由改为 aborted）
       if (cliResult.userAborted) {
-        console.log(`${LOG_PREFIX} 任务 ${taskId}: 用户主动取消，跳过后续处理`);
+        log.info(`${LOG_PREFIX} 任务 ${taskId}: 用户主动取消，跳过后续处理`);
         cleanupWatcher(watcherHandle, watcherStartPoll);
         queueManager.fail(taskId);
         return;
@@ -581,8 +576,8 @@ async function runAnalysis(taskId, agentId) {
           : `分析执行失败 (exit ${exitCode})`;
         failCategory = 'cli-error';
       }
-      console.warn(`${LOG_PREFIX} 任务 ${taskId}: ${failReason}（保持 analyzing，等待用户决策）`);
-      fileManager.updateMeta(taskId, {
+      log.warn(`${LOG_PREFIX} 任务 ${taskId}: ${failReason}（保持 analyzing，等待用户决策）`);
+      await fileManager.updateMeta(taskId, {
         failReason,
         failCategory,
         cliExitCode: exitCode
@@ -600,9 +595,9 @@ async function runAnalysis(taskId, agentId) {
     } catch (parseErr) {
       // 需求 #5：JSON 解析失败不再自动 status='failed'，仅写诊断字段，由用户决策
       const reason = 'CLI 输出 JSON 解析失败（OpenClaw 异常退出或返回非 JSON 内容），由用户决定是否放弃';
-      console.warn(`${LOG_PREFIX} ${reason}，任务 ${taskId}: ${parseErr.message}`);
-      console.warn(`${LOG_PREFIX} stdout 前500字符: ${(stdout || '').slice(0, 500)}`);
-      fileManager.updateMeta(taskId, {
+      log.warn(`${LOG_PREFIX} ${reason}，任务 ${taskId}: ${parseErr.message}`);
+      log.warn(`${LOG_PREFIX} stdout 前500字符: ${(stdout || '').slice(0, 500)}`);
+      await fileManager.updateMeta(taskId, {
         failReason: reason,
         failCategory: 'cli-parse-error',
         cliRawStdout: (stdout || '').slice(0, 2000)
@@ -615,11 +610,11 @@ async function runAnalysis(taskId, agentId) {
     // 检查 Agent 返回状态
     if (json.status !== 'ok') {
       // 需求 #5：Agent 返回 status≠ok 不再自动 status='failed'
-      console.warn(`${LOG_PREFIX} Agent 返回非 ok 状态，任务 ${taskId}: ${json.error || JSON.stringify(json.status)}（保持 analyzing，等待用户决策）`);
+      log.warn(`${LOG_PREFIX} Agent 返回非 ok 状态，任务 ${taskId}: ${json.error || JSON.stringify(json.status)}（保持 analyzing，等待用户决策）`);
       const failReason = json.error
         ? `Agent 返回错误: ${String(json.error).slice(0, 300)}（由用户决定是否放弃）`
         : `Agent 返回异常状态: ${JSON.stringify(json.status)}（由用户决定是否放弃）`;
-      fileManager.updateMeta(taskId, {
+      await fileManager.updateMeta(taskId, {
         failReason,
         failCategory: 'agent-error-status',
         agentReturnStatus: json.status
@@ -631,17 +626,17 @@ async function runAnalysis(taskId, agentId) {
 
     // 提取结果文本
     const resultText = extractResultText(json);
-    console.log(`${LOG_PREFIX} Agent 返回文本长度: ${resultText.length}`);
+    log.info(`${LOG_PREFIX} Agent 返回文本长度: ${resultText.length}`);
 
     // 解析输出路径
     const outputPaths = parseOutputPaths(resultText);
     if (outputPaths.reportPath || outputPaths.summaryPath) {
-      console.log(`${LOG_PREFIX} 解析到输出路径: report=${outputPaths.reportPath}, summary=${outputPaths.summaryPath}`);
+      log.info(`${LOG_PREFIX} 解析到输出路径: report=${outputPaths.reportPath}, summary=${outputPaths.summaryPath}`);
     }
 
     // 检查 output 目录是否有完整三件套产物（revised-faq.md / analysis-report.md / score-summary.json）
     // 注意：取消原"完成信号催逼"逻辑，不再自动发送任何催促
-    let outputCheck = fileManager.checkOutput(taskId);
+    let outputCheck = await fileManager.checkOutput(taskId);
 
     let maxPollMs = 0;
     if (!outputCheck.complete) {
@@ -652,7 +647,7 @@ async function runAnalysis(taskId, agentId) {
       const missingHint = outputCheck.missing && outputCheck.missing.length > 0
         ? `缺 [${outputCheck.missing.join(', ')}]`
         : '无任何产物';
-      console.log(`${LOG_PREFIX} 任务 ${taskId}: CLI 已返回但产物不完整（${missingHint}），开始轮询等待 (最长 ${Math.round(maxPollMs/1000)}s)...`);
+      log.info(`${LOG_PREFIX} 任务 ${taskId}: CLI 已返回但产物不完整（${missingHint}），开始轮询等待 (最长 ${Math.round(maxPollMs/1000)}s)...`);
 
       // ============================================
       // watcher 短路：如果 trajectory 已经报告终态错误，立刻失败，不再轮询等待
@@ -661,8 +656,8 @@ async function runAnalysis(taskId, agentId) {
       // ============================================
       const earlyFail = checkWatcherShortCircuit(watcherTerminal);
       if (earlyFail) {
-        console.warn(`${LOG_PREFIX} 任务 ${taskId}: trajectory watcher 报告失败 (${earlyFail.category})，提前结束等待`);
-        recordTerminalToMeta(taskId, earlyFail, outputCheck);
+        log.warn(`${LOG_PREFIX} 任务 ${taskId}: trajectory watcher 报告失败 (${earlyFail.category})，提前结束等待`);
+        await recordTerminalToMeta(taskId, earlyFail, outputCheck);
         cleanupWatcher(watcherHandle, watcherStartPoll);
         queueManager.fail(taskId);
         return;
@@ -681,10 +676,10 @@ async function runAnalysis(taskId, agentId) {
       const missingHint = outputCheck.missing && outputCheck.missing.length > 0
         ? `仍缺 [${outputCheck.missing.join(', ')}]`
         : '完全无产物';
-      console.warn(`${LOG_PREFIX} 任务 ${taskId}：轮询等待超时（${Math.round(maxPollMs/1000)}s）${missingHint}，保持 analyzing 状态等待用户决策`);
+      log.warn(`${LOG_PREFIX} 任务 ${taskId}：轮询等待超时（${Math.round(maxPollMs/1000)}s）${missingHint}，保持 analyzing 状态等待用户决策`);
       // 即使超时也尝试把 watcher 收集到的失败原因写入 meta，便于前端展示
       if (watcherTerminal && watcherTerminal.category && watcherTerminal.category !== 'success') {
-        recordTerminalToMeta(taskId, watcherTerminal, outputCheck);
+        await recordTerminalToMeta(taskId, watcherTerminal, outputCheck);
       }
       cleanupWatcher(watcherHandle, watcherStartPoll);
       queueManager.fail(taskId);
@@ -696,8 +691,8 @@ async function runAnalysis(taskId, agentId) {
     const duration = Math.round((Date.now() - startTime) / 1000);
     // 防御编码：outputCheck 理论上总是 {files, missing, ...}，但极端竞态下可能为 undefined
     const safeFiles = (outputCheck && Array.isArray(outputCheck.files)) ? outputCheck.files : [];
-    console.log(`${LOG_PREFIX} 任务 ${taskId} 分析完成，耗时 ${duration}s，输出文件: ${safeFiles.join(', ') || '(检查产物目录)'}`);
-    fileManager.updateMeta(taskId, {
+    log.info(`${LOG_PREFIX} 任务 ${taskId} 分析完成，耗时 ${duration}s，输出文件: ${safeFiles.join(', ') || '(检查产物目录)'}`);
+    await fileManager.updateMeta(taskId, {
       status: 'completed',
       completedAt: new Date().toISOString(),
       duration,
@@ -709,34 +704,38 @@ async function runAnalysis(taskId, agentId) {
     // 兜底：所有未预期的异常都不应抛出到调用者
     // 注意：catch 路径需特别小心 — 如果产物已经齐全，应当尊重业务事实标 completed
     // 而不是因为代码 bug（如 outputCheck.files 临时为 undefined）就把成功任务误判为 failed
-    console.error(`${LOG_PREFIX} 未预期错误，任务 ${taskId}:`, err);
-    console.error(`${LOG_PREFIX} 错误堆栈: ${err && err.stack ? err.stack : '(no stack)'}`);
+    log.error(`${LOG_PREFIX} 未预期错误，任务 ${taskId}:`, err);
+    log.error(`${LOG_PREFIX} 错误堆栈: ${err && err.stack ? err.stack : '(no stack)'}`);
 
     // 安全网：catch 触发时再做一次产物校验，齐全则标 completed 而非 failed
     try {
-      const finalCheck = fileManager.checkOutput(taskId);
+      const finalCheck = await fileManager.checkOutput(taskId);
       if (finalCheck && finalCheck.complete) {
         const duration = Math.round((Date.now() - startTime) / 1000);
-        console.warn(`${LOG_PREFIX} 任务 ${taskId}: catch 路径检测到产物齐全，按 completed 处理（业务优先于代码异常）`);
-        fileManager.updateMeta(taskId, {
+        log.warn(`${LOG_PREFIX} 任务 ${taskId}: catch 路径检测到产物齐全，按 completed 处理（业务优先于代码异常）`);
+        await fileManager.updateMeta(taskId, {
           status: 'completed',
           completedAt: new Date().toISOString(),
           duration,
           failReason: null
         });
         queueManager.complete(taskId);
+        cleanupWatcher(watcherHandle, watcherStartPoll);
         return;
       }
     } catch (e) {
-      console.warn(`${LOG_PREFIX} catch 路径产物校验失败（已忽略）: ${e.message}`);
+      log.warn(`${LOG_PREFIX} catch 路径产物校验失败（已忽略）: ${e.message}`);
     }
 
-    fileManager.updateMeta(taskId, {
-      status: 'failed',
-      failReason: '分析执行失败，请重试',
+    // 需求 #5：兜底异常也不自动标 failed，保持 analyzing 由用户决策
+    // 与 CLI 错误、JSON 解析失败、轮询超时等路径保持一致
+    await fileManager.updateMeta(taskId, {
+      failReason: '系统内部异常，请重试或联系管理员',
+      failCategory: 'internal-error',
       completedAt: new Date().toISOString(),
       duration: Math.round((Date.now() - startTime) / 1000)
     });
+    cleanupWatcher(watcherHandle, watcherStartPoll);
     queueManager.fail(taskId);
   }
 }
@@ -755,5 +754,16 @@ module.exports = {
   nudgeAgent,
   openclawExec,
   abortTask,
-  listRunningTasks
+  listRunningTasks,
+  detectCompletionSignal,
+  getOutputPath,
+  buildNudgeMessage,
+  parseOutputPaths,
+  extractResultText,
+  checkWatcherShortCircuit,
+  cleanupWatcher,
+  recordTerminalToMeta,
+  hasTimeoutCommand,
+  waitForOutput,
+  waitForOutputWithWatcher
 };

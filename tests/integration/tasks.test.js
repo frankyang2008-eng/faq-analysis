@@ -175,7 +175,7 @@ describe('Tasks Integration', () => {
   });
 
   describe('Timeout detection', () => {
-    test('marks timed-out analyzing tasks as failed', async () => {
+    test('keeps timed-out analyzing tasks as analyzing (user decides)', async () => {
       const taskId = `task-${today}-015`;
       const oldTime = new Date(Date.now() - 60 * 60 * 1000).toISOString(); // 1 hour ago
       createTaskManually(taskId, { status: 'analyzing', triggeredAt: oldTime });
@@ -185,11 +185,10 @@ describe('Tasks Integration', () => {
         .set('x-api-key', 'test-api-key-12345');
       
       expect(res.status).toBe(200);
-      expect(res.body.task.status).toBe('failed');
-      expect(res.body.task.failReason).toContain('超时');
+      expect(res.body.task.status).toBe('analyzing');
     });
 
-    test('detects output during analyzing and marks completed', async () => {
+    test('returns output info alongside analyzing status', async () => {
       const taskId = `task-${today}-016`;
       createTaskManually(taskId, { status: 'analyzing', triggeredAt: new Date().toISOString(), withOutput: true });
       
@@ -198,10 +197,11 @@ describe('Tasks Integration', () => {
         .set('x-api-key', 'test-api-key-12345');
       
       expect(res.status).toBe(200);
-      expect(res.body.task.status).toBe('completed');
+      expect(res.body.task.status).toBe('analyzing');
+      expect(res.body.output.hasOutput).toBe(true);
     });
 
-    test('list endpoint also detects timeout', async () => {
+    test('list endpoint keeps timed-out tasks as analyzing', async () => {
       const taskId = `task-${today}-017`;
       const oldTime = new Date(Date.now() - 60 * 60 * 1000).toISOString();
       createTaskManually(taskId, { status: 'analyzing', triggeredAt: oldTime });
@@ -212,7 +212,7 @@ describe('Tasks Integration', () => {
       
       expect(res.status).toBe(200);
       const task = res.body.tasks.find(t => t.id === taskId);
-      expect(task.status).toBe('failed');
+      expect(task.status).toBe('analyzing');
     });
   });
 

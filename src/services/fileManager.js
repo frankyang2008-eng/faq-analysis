@@ -1,7 +1,9 @@
 const fs = require('fs');
+const fsPromises = fs.promises;
 const path = require('path');
 const AdmZip = require('adm-zip');
 const config = require('../utils/config');
+const log = require('../utils/logger').createLogger('fileManager');
 
 class FileManager {
   constructor() {
@@ -63,7 +65,7 @@ class FileManager {
       if (history.usedIds.length > 1000) history.usedIds = history.usedIds.slice(-1000);
       fs.writeFileSync(historyFile, JSON.stringify(history, null, 2));
     } catch (e) {
-      console.warn('[FileManager] 写入 .id-history.json 失败（已忽略）:', e.message);
+      log.warn('[FileManager] 写入 .id-history.json 失败（已忽略）:', e.message);
     }
 
     return newId;
@@ -96,27 +98,39 @@ class FileManager {
     fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2), 'utf-8');
   }
 
-  getMeta(taskId) {
+  async getMeta(taskId) {
     const metaPath = path.join(this.dataDir, taskId, 'meta.json');
-    if (!fs.existsSync(metaPath)) return null;
-    return JSON.parse(fs.readFileSync(metaPath, 'utf-8'));
+    try {
+      const raw = await fsPromises.readFile(metaPath, 'utf-8');
+      return JSON.parse(raw);
+    } catch (e) {
+      if (e.code === 'ENOENT') return null;
+      throw e;
+    }
   }
 
-  updateMeta(taskId, updates) {
-    const meta = this.getMeta(taskId);
+  async updateMeta(taskId, updates) {
+    const meta = await this.getMeta(taskId);
     if (!meta) return null;
     Object.assign(meta, updates);
     this._writeMeta(taskId, meta);
     return meta;
   }
 
-  listTasks() {
-    if (!fs.existsSync(this.dataDir)) return [];
-    return fs.readdirSync(this.dataDir)
-      .filter(d => d.startsWith('task-'))
-      .map(d => this.getMeta(d))
-      .filter(Boolean)
-      .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+  async listTasks() {
+    try {
+      const dirs = await fsPromises.readdir(this.dataDir);
+      const taskDirs = dirs.filter(d => d.startsWith('task-'));
+      const metas = await Promise.all(
+        taskDirs.map(d => this.getMeta(d).catch(() => null))
+      );
+      return metas
+        .filter(Boolean)
+        .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+    } catch (e) {
+      if (e.code === 'ENOENT') return [];
+      throw e;
+    }
   }
 
   getTaskDir(taskId) {
@@ -176,7 +190,7 @@ class FileManager {
 
       // 跳过超大单文件
       if (entry.header.size > MAX_SINGLE_FILE) {
-        console.warn(`[ZIP] Skipping oversized file: ${entry.entryName} (${(entry.header.size / 1024 / 1024).toFixed(1)}MB > 50MB)`);
+        log.warn(`[ZIP] Skipping oversized file: ${entry.entryName} (${(entry.header.size / 1024 / 1024).toFixed(1)}MB > 50MB)`);
         continue;
       }
 
@@ -260,7 +274,7 @@ class FileManager {
 
       // 跳过超大单文件
       if (entry.header.size > MAX_SINGLE_FILE) {
-        console.warn(`[ZIP] Skipping oversized file: ${entry.entryName} (${(entry.header.size / 1024 / 1024).toFixed(1)}MB > 50MB)`);
+        log.warn(`[ZIP] Skipping oversized file: ${entry.entryName} (${(entry.header.size / 1024 / 1024).toFixed(1)}MB > 50MB)`);
         if (IMAGE_REGEX.test(entry.entryName)) {
           imageCount--;
         }
@@ -305,44 +319,54 @@ class FileManager {
     return count;
   }
 
-  checkOutput(taskId) {
+  async checkOutput(taskId) {
     const outputDir = path.join(this.dataDir, taskId, 'output');
-    // SKILL.md 约定：FAQ 分析任务必须生成的三个产物
     const REQUIRED_FILES = ['revised-faq.md', 'analysis-report.md', 'score-summary.json'];
-    if (!fs.existsSync(outputDir)) {
-      return { hasOutput: false, complete: false, files: [], missing: [...REQUIRED_FILES], coverage: null };
+
+    let allFiles;
+    try {
+      allFiles = (await fsPromises.readdir(outputDir)).filter((f) => /\.(md|json)$/i.test(f));
+    } catch (e) {
+      if (e.code === 'ENOENT') {
+        return { hasOutput: false, complete: false, files: [], missing: [...REQUIRED_FILES], coverage: null };
+      }
+      throw e;
     }
-    // 列出所有产物文件（.md 与 .json 都纳入，避免漏掉 score-summary.json）
-    const allFiles = fs.readdirSync(outputDir).filter((f) => /\.(md|json)$/i.test(f));
-    // 计算缺失的必需文件
+
     const missing = REQUIRED_FILES.filter((req) => !allFiles.includes(req));
 
-    // 计算题数覆盖率（R8 输出完整性）
-    // 输入题数 = faq.md 中的 ### 或 ## 标题数；输出题数 = revised-faq.md 中的 ### 或 ##
-    // 任一文件读取失败时 coverage 为 null（不阻塞主流程）
     let coverage = null;
     try {
       const taskDir = path.join(this.dataDir, taskId);
       const faqFile = path.join(taskDir, 'faq.md');
       const revisedFile = path.join(outputDir, 'revised-faq.md');
       const summaryFile = path.join(outputDir, 'score-summary.json');
-      const countQuestions = (filepath) => {
-        if (!fs.existsSync(filepath)) return null;
-        const content = fs.readFileSync(filepath, 'utf-8');
-        const matches = content.match(/^(?:###|##)\s/gm);
-        return matches ? matches.length : 0;
+
+      const countQuestions = async (filepath) => {
+        try {
+          const content = await fsPromises.readFile(filepath, 'utf-8');
+          const matches = content.match(/^(?:###|##)\s/gm);
+          return matches ? matches.length : 0;
+        } catch (e) {
+          if (e.code === 'ENOENT') return null;
+          throw e;
+        }
       };
-      const inputCount = countQuestions(faqFile);
-      const revisedCount = countQuestions(revisedFile);
+
+      const [inputCount, revisedCount] = await Promise.all([
+        countQuestions(faqFile),
+        countQuestions(revisedFile)
+      ]);
+
       let summaryTotal = null;
       let summaryPerLen = null;
-      if (fs.existsSync(summaryFile)) {
-        try {
-          const j = JSON.parse(fs.readFileSync(summaryFile, 'utf-8'));
-          summaryTotal = typeof j.total_questions === 'number' ? j.total_questions : null;
-          summaryPerLen = Array.isArray(j.per_question_scores) ? j.per_question_scores.length : null;
-        } catch (_) { /* 忽略 JSON 解析失败 */ }
-      }
+      try {
+        const raw = await fsPromises.readFile(summaryFile, 'utf-8');
+        const j = JSON.parse(raw);
+        summaryTotal = typeof j.total_questions === 'number' ? j.total_questions : null;
+        summaryPerLen = Array.isArray(j.per_question_scores) ? j.per_question_scores.length : null;
+      } catch (_) { /* 忽略 JSON 解析失败 */ }
+
       if (inputCount !== null) {
         const consistent = revisedCount !== null
           && summaryTotal !== null
@@ -372,29 +396,31 @@ class FileManager {
     };
   }
 
-  getOutputContent(taskId, filename) {
-    // 验证 taskId 格式
+  async getOutputContent(taskId, filename) {
     if (!this._isValidTaskId(taskId)) {
       throw new Error('Invalid taskId format');
     }
 
-    // 构建安全路径
     const baseDir = path.resolve(this.dataDir, taskId, 'output');
     const filePath = path.resolve(baseDir, filename);
 
-    // 确保 filePath 在 baseDir 内（防止路径遍历）
     if (!filePath.startsWith(baseDir + path.sep)) {
       throw new Error('Access denied: path traversal detected');
     }
 
-    if (!fs.existsSync(filePath)) return null;
+    let stat;
+    try {
+      stat = await fsPromises.stat(filePath);
+    } catch (e) {
+      if (e.code === 'ENOENT') return null;
+      throw e;
+    }
 
-    // 确保 filePath 指向文件而非目录
-    if (!fs.statSync(filePath).isFile()) {
+    if (!stat.isFile()) {
       throw new Error('Access denied: not a file');
     }
 
-    return fs.readFileSync(filePath, 'utf-8');
+    return fsPromises.readFile(filePath, 'utf-8');
   }
 
   deleteTask(taskId) {

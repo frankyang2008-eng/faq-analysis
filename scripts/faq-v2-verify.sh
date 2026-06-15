@@ -384,12 +384,14 @@ verify_config() {
 verify_volumes() {
     print_section "8. 数据卷归属与可写性"
 
-    # openclaw-data 归属
+    # openclaw-data 归属（动态检测容器运行用户）
+    local expected_uid; expected_uid=$(docker exec "$CONTAINER_NAME" id -u 2>/dev/null || echo "1000")
+    local expected_gid; expected_gid=$(docker exec "$CONTAINER_NAME" id -g 2>/dev/null || echo "1000")
     local owner; owner=$(docker exec "$CONTAINER_NAME" stat -c '%u:%g' /home/node/.openclaw 2>/dev/null || echo "?")
-    if [ "$owner" = "1000:1000" ]; then
-        check_pass "openclaw-data 归属: $owner（node:node）"
+    if [ "$owner" = "${expected_uid}:${expected_gid}" ]; then
+        check_pass "openclaw-data 归属: $owner（与容器用户一致）"
     else
-        check_fail "openclaw-data 归属错误: $owner（应为 1000:1000）"
+        check_fail "openclaw-data 归属错误: $owner（应为 ${expected_uid}:${expected_gid}）"
     fi
 
     # workspace 可写

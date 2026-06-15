@@ -3,6 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const fileManager = require('../services/fileManager');
 const openclawRunner = require('../services/openclawRunner');
+const log = require('../utils/logger').createLogger('trigger');
 const configManager = require('../services/configManager');
 const queueManager = require('../services/queueManager');
 const { validateTaskId } = require('../middleware/validate');
@@ -14,7 +15,7 @@ router.get('/queue/status', (req, res) => {
   try {
     res.json({ success: true, ...queueManager.getQueueStatus() });
   } catch (err) {
-    console.error('Queue status error:', err);
+    log.error('Queue status error:', err);
     res.status(500).json({ error: 'Failed to get queue status' });
   }
 });
@@ -26,7 +27,7 @@ router.post('/:taskId', validateTaskId, async (req, res) => {
     const { agentId } = req.body || {};
 
     // 验证任务存在
-    const meta = fileManager.getMeta(taskId);
+    const meta = await fileManager.getMeta(taskId);
     if (!meta) return res.status(404).json({ error: '任务不存在' });
     if (meta.status === 'analyzing') return res.status(400).json({ error: '任务正在分析中' });
     if (meta.status === 'queued') return res.status(400).json({ error: '任务已在队列中等待执行' });
@@ -50,7 +51,7 @@ router.post('/:taskId', validateTaskId, async (req, res) => {
     if (agentId) {
       agent = configManager.getAgent(agentId);
       if (!agent) {
-        console.warn(`[Trigger] 指定 agent "${agentId}" 不存在，自动降级到默认 agent`);
+        log.warn(`[Trigger] 指定 agent "${agentId}" 不存在，自动降级到默认 agent`);
         agent = configManager.getDefaultAgent();
         usedFallback = true;
       }
@@ -70,7 +71,7 @@ router.post('/:taskId', validateTaskId, async (req, res) => {
     }
 
     // 更新状态为 queued
-    fileManager.updateMeta(taskId, { status: 'queued' });
+    await fileManager.updateMeta(taskId, { status: 'queued' });
 
     // 触发调度（可能立即执行）
     queueManager.tryDispatch();
@@ -87,15 +88,15 @@ router.post('/:taskId', validateTaskId, async (req, res) => {
         : null
     });
   } catch (err) {
-    console.error('Trigger error:', err);
+    log.error('Trigger error:', err);
     res.status(500).json({ error: 'Failed to trigger analysis' });
   }
 });
 
 // GET /api/trigger/:taskId/message - 获取 CLI 命令预览
-router.get('/:taskId/message', validateTaskId, (req, res) => {
+router.get('/:taskId/message', validateTaskId, async (req, res) => {
   try {
-    const meta = fileManager.getMeta(req.params.taskId);
+    const meta = await fileManager.getMeta(req.params.taskId);
     if (!meta) return res.status(404).json({ error: '任务不存在' });
 
     const agent = configManager.getDefaultAgent();
@@ -104,7 +105,7 @@ router.get('/:taskId/message', validateTaskId, (req, res) => {
 
     res.json({ success: true, command: commandPreview });
   } catch (err) {
-    console.error('Message preview error:', err);
+    log.error('Message preview error:', err);
     res.status(500).json({ error: 'Failed to generate command preview' });
   }
 });

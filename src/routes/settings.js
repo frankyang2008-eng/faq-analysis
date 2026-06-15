@@ -1,13 +1,12 @@
 const express = require('express');
 const configManager = require('../services/configManager');
+const log = require('../utils/logger').createLogger('settings');
 const router = express.Router();
 
-// Agent 配置验证
 const AGENT_ID_REGEX = /^[a-zA-Z0-9_-]+$/;
 const AGENT_MODEL_REGEX = /^[a-zA-Z0-9_\-\/\.]+$/;
-const VALID_THINKING = ['low', 'medium', 'high'];
 
-function validateAgentConfig(agent) {
+function validateAgentInput(agent) {
   if (!agent.id || !AGENT_ID_REGEX.test(agent.id)) {
     throw new Error('Invalid agent id format');
   }
@@ -17,14 +16,15 @@ function validateAgentConfig(agent) {
   if (!agent.model || !AGENT_MODEL_REGEX.test(agent.model)) {
     throw new Error('Invalid model format');
   }
-  if (agent.thinking && !VALID_THINKING.includes(agent.thinking)) {
-    throw new Error('Invalid thinking value');
-  }
   if (agent.timeout !== undefined) {
     const t = Number(agent.timeout);
     if (!Number.isInteger(t) || t < 30 || t > 3600) {
       throw new Error('Timeout must be 30-3600 seconds');
     }
+  }
+  const errors = configManager.validateAgentConfig(agent);
+  if (errors.length > 0) {
+    throw new Error(`Agent 配置验证失败: ${errors.join('; ')}`);
   }
 }
 
@@ -34,7 +34,7 @@ router.get('/agents', (req, res) => {
     const agents = configManager.getAgents();
     res.json({ success: true, agents });
   } catch (err) {
-    console.error('Get agents error:', err);
+    log.error('Get agents error:', err);
     res.status(500).json({ error: 'Failed to get agents' });
   }
 });
@@ -45,23 +45,22 @@ router.get('/config', (req, res) => {
     const config = configManager.getConfig();
     res.json({ success: true, config });
   } catch (err) {
-    console.error('Get config error:', err);
+    log.error('Get config error:', err);
     res.status(500).json({ error: 'Failed to get config' });
   }
 });
 
 // PUT /api/settings/agents — 保存完整 Agent 列表
-router.put('/agents', (req, res) => {
+router.put('/agents', async (req, res) => {
   try {
     const { agents } = req.body;
     if (!Array.isArray(agents) || agents.length === 0) {
       return res.status(400).json({ error: 'agents 必须是非空数组' });
     }
-    // 验证每个 Agent 配置
     for (const agent of agents) {
-      validateAgentConfig(agent);
+      validateAgentInput(agent);
     }
-    configManager.saveAgents(agents);
+    await configManager.saveAgents(agents);
     res.json({ success: true, agents: configManager.getAgents() });
   } catch (err) {
     res.status(400).json({ error: err.message });
@@ -69,11 +68,11 @@ router.put('/agents', (req, res) => {
 });
 
 // POST /api/settings/agents — 新增单个 Agent
-router.post('/agents', (req, res) => {
+router.post('/agents', async (req, res) => {
   try {
     const agent = req.body;
-    validateAgentConfig(agent);
-    configManager.addAgent(agent);
+    validateAgentInput(agent);
+    await configManager.addAgent(agent);
     res.json({ success: true, agents: configManager.getAgents() });
   } catch (err) {
     res.status(400).json({ error: err.message });
@@ -81,9 +80,9 @@ router.post('/agents', (req, res) => {
 });
 
 // DELETE /api/settings/agents/:id — 删除 Agent
-router.delete('/agents/:id', (req, res) => {
+router.delete('/agents/:id', async (req, res) => {
   try {
-    configManager.deleteAgent(req.params.id);
+    await configManager.deleteAgent(req.params.id);
     res.json({ success: true, agents: configManager.getAgents() });
   } catch (err) {
     res.status(400).json({ error: err.message });

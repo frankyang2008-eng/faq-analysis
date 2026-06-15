@@ -117,36 +117,36 @@ describe('FileManager', () => {
   });
 
   describe('getMeta() / updateMeta()', () => {
-    test('getMeta returns null for non-existent task', () => {
-      expect(fileManager.getMeta('task-20260610-999')).toBeNull();
+    test('getMeta returns null for non-existent task', async () => {
+      expect(await fileManager.getMeta('task-20260610-999')).toBeNull();
     });
 
-    test('getMeta reads existing meta', () => {
+    test('getMeta reads existing meta', async () => {
       fileManager.createTask('task-20260610-001', 'a.md', 'b.md');
-      const meta = fileManager.getMeta('task-20260610-001');
+      const meta = await fileManager.getMeta('task-20260610-001');
       expect(meta.id).toBe('task-20260610-001');
     });
 
-    test('updateMeta updates fields', () => {
+    test('updateMeta updates fields', async () => {
       fileManager.createTask('task-20260610-001', 'a.md', 'b.md');
-      const updated = fileManager.updateMeta('task-20260610-001', { status: 'analyzing' });
+      const updated = await fileManager.updateMeta('task-20260610-001', { status: 'analyzing' });
       expect(updated.status).toBe('analyzing');
     });
 
-    test('updateMeta returns null for non-existent task', () => {
-      expect(fileManager.updateMeta('task-20260610-999', { status: 'x' })).toBeNull();
+    test('updateMeta returns null for non-existent task', async () => {
+      expect(await fileManager.updateMeta('task-20260610-999', { status: 'x' })).toBeNull();
     });
   });
 
   describe('listTasks()', () => {
-    test('returns empty array when no tasks', () => {
-      expect(fileManager.listTasks()).toEqual([]);
+    test('returns empty array when no tasks', async () => {
+      expect(await fileManager.listTasks()).toEqual([]);
     });
 
-    test('returns tasks sorted by createdAt desc', () => {
+    test('returns tasks sorted by createdAt desc', async () => {
       fileManager.createTask('task-20260610-001', 'a.md', 'b.md');
       fileManager.createTask('task-20260610-002', 'c.md', 'd.md');
-      const tasks = fileManager.listTasks();
+      const tasks = await fileManager.listTasks();
       expect(tasks.length).toBe(2);
       // More recent first
       expect(new Date(tasks[0].createdAt) >= new Date(tasks[1].createdAt)).toBe(true);
@@ -154,77 +154,73 @@ describe('FileManager', () => {
   });
 
   describe('getOutputContent()', () => {
-    test('reads valid output file', () => {
+    test('reads valid output file', async () => {
       fileManager.createTask('task-20260610-001', 'a.md', 'b.md');
       const outputDir = path.join(tempDir, 'task-20260610-001', 'output');
       fs.writeFileSync(path.join(outputDir, 'report.md'), '# Report Content');
       
-      const content = fileManager.getOutputContent('task-20260610-001', 'report.md');
+      const content = await fileManager.getOutputContent('task-20260610-001', 'report.md');
       expect(content).toBe('# Report Content');
     });
 
-    test('returns null for non-existent file', () => {
+    test('returns null for non-existent file', async () => {
       fileManager.createTask('task-20260610-001', 'a.md', 'b.md');
-      const content = fileManager.getOutputContent('task-20260610-001', 'nonexistent.md');
+      const content = await fileManager.getOutputContent('task-20260610-001', 'nonexistent.md');
       expect(content).toBeNull();
     });
 
-    test('throws on path traversal', () => {
+    test('throws on path traversal', async () => {
       fileManager.createTask('task-20260610-001', 'a.md', 'b.md');
-      expect(() => {
-        fileManager.getOutputContent('task-20260610-001', '../meta.json');
-      }).toThrow('path traversal');
+      await expect(
+        fileManager.getOutputContent('task-20260610-001', '../meta.json')
+      ).rejects.toThrow('path traversal');
     });
 
-    test('throws on invalid taskId', () => {
-      expect(() => {
-        fileManager.getOutputContent('invalid-id', 'file.md');
-      }).toThrow('Invalid taskId format');
+    test('throws on invalid taskId', async () => {
+      await expect(
+        fileManager.getOutputContent('invalid-id', 'file.md')
+      ).rejects.toThrow('Invalid taskId format');
     });
   });
 
   describe('checkOutput()', () => {
-    test('returns hasOutput:false and complete:false when no output files', () => {
+    test('returns hasOutput:false and complete:false when no output files', async () => {
       fileManager.createTask('task-20260610-001', 'a.md', 'b.md');
-      const result = fileManager.checkOutput('task-20260610-001');
+      const result = await fileManager.checkOutput('task-20260610-001');
       expect(result.hasOutput).toBe(false);
       expect(result.complete).toBe(false);
       expect(result.files).toEqual([]);
-      // 缺失列表应包含全部三个必需文件
       expect(result.missing).toEqual(['revised-faq.md', 'analysis-report.md', 'score-summary.json']);
     });
 
-    test('returns hasOutput:true but complete:false when only one .md file exists', () => {
+    test('returns hasOutput:true but complete:false when only one .md file exists', async () => {
       fileManager.createTask('task-20260610-001', 'a.md', 'b.md');
       const outputDir = path.join(tempDir, 'task-20260610-001', 'output');
       fs.writeFileSync(path.join(outputDir, 'report.md'), '# Report');
       
-      const result = fileManager.checkOutput('task-20260610-001');
-      // 有产物但非必需的三件套之一
+      const result = await fileManager.checkOutput('task-20260610-001');
       expect(result.hasOutput).toBe(true);
       expect(result.complete).toBe(false);
       expect(result.files).toContain('report.md');
-      // 三个必需文件都还缺
       expect(result.missing).toHaveLength(3);
     });
 
-    test('returns complete:true when all three required files exist', () => {
+    test('returns complete:true when all three required files exist', async () => {
       fileManager.createTask('task-20260610-001', 'a.md', 'b.md');
       const outputDir = path.join(tempDir, 'task-20260610-001', 'output');
-      // 三件套齐全：revised-faq.md / analysis-report.md / score-summary.json
       fs.writeFileSync(path.join(outputDir, 'revised-faq.md'), '# Revised');
       fs.writeFileSync(path.join(outputDir, 'analysis-report.md'), '# Report');
       fs.writeFileSync(path.join(outputDir, 'score-summary.json'), '{}');
       
-      const result = fileManager.checkOutput('task-20260610-001');
+      const result = await fileManager.checkOutput('task-20260610-001');
       expect(result.hasOutput).toBe(true);
       expect(result.complete).toBe(true);
       expect(result.missing).toEqual([]);
       expect(result.files).toEqual(expect.arrayContaining(['revised-faq.md', 'analysis-report.md', 'score-summary.json']));
     });
 
-    test('returns hasOutput:false and complete:false when output dir missing', () => {
-      const result = fileManager.checkOutput('task-20260610-999');
+    test('returns hasOutput:false and complete:false when output dir missing', async () => {
+      const result = await fileManager.checkOutput('task-20260610-999');
       expect(result.hasOutput).toBe(false);
       expect(result.complete).toBe(false);
       expect(result.missing).toEqual(['revised-faq.md', 'analysis-report.md', 'score-summary.json']);
@@ -498,29 +494,27 @@ describe('FileManager', () => {
   });
 
   describe('checkOutput() extended', () => {
-    test('ignores binary/image files but counts .md and .json', () => {
+    test('ignores binary/image files but counts .md and .json', async () => {
       fileManager.createTask('task-20260610-001', 'a.md', 'b.md');
       const outputDir = path.join(tempDir, 'task-20260610-001', 'output');
-      // .json 现在算产物（score-summary.json 必需）；.png 仍被忽略
       fs.writeFileSync(path.join(outputDir, 'data.json'), '{}');
       fs.writeFileSync(path.join(outputDir, 'image.png'), 'img');
       
-      const result = fileManager.checkOutput('task-20260610-001');
-      // hasOutput=true 因为有 data.json；complete=false 因为不是必需的三件套全
+      const result = await fileManager.checkOutput('task-20260610-001');
       expect(result.hasOutput).toBe(true);
       expect(result.complete).toBe(false);
       expect(result.files).toContain('data.json');
       expect(result.files).not.toContain('image.png');
     });
 
-    test('lists multiple .md files', () => {
+    test('lists multiple .md files', async () => {
       fileManager.createTask('task-20260610-001', 'a.md', 'b.md');
       const outputDir = path.join(tempDir, 'task-20260610-001', 'output');
       fs.writeFileSync(path.join(outputDir, 'report.md'), '# Report');
       fs.writeFileSync(path.join(outputDir, 'revised-faq.md'), '# Revised');
       fs.writeFileSync(path.join(outputDir, 'summary.md'), '# Summary');
       
-      const result = fileManager.checkOutput('task-20260610-001');
+      const result = await fileManager.checkOutput('task-20260610-001');
       expect(result.hasOutput).toBe(true);
       expect(result.files.length).toBe(3);
       expect(result.files).toContain('report.md');
@@ -529,30 +523,30 @@ describe('FileManager', () => {
   });
 
   describe('getOutputContent() extended', () => {
-    test('handles deeply nested filename traversal attempt', () => {
+    test('handles deeply nested filename traversal attempt', async () => {
       fileManager.createTask('task-20260610-001', 'a.md', 'b.md');
-      expect(() => {
-        fileManager.getOutputContent('task-20260610-001', '../../etc/passwd');
-      }).toThrow('path traversal');
+      await expect(
+        fileManager.getOutputContent('task-20260610-001', '../../etc/passwd')
+      ).rejects.toThrow('path traversal');
     });
 
-    test('reads UTF-8 content correctly', () => {
+    test('reads UTF-8 content correctly', async () => {
       fileManager.createTask('task-20260610-001', 'a.md', 'b.md');
       const outputDir = path.join(tempDir, 'task-20260610-001', 'output');
       const chineseContent = '# 分析报告\n\n## 概要\n\n这是一份中文分析报告，包含 **重要** 信息。';
       fs.writeFileSync(path.join(outputDir, 'report.md'), chineseContent);
       
-      const content = fileManager.getOutputContent('task-20260610-001', 'report.md');
+      const content = await fileManager.getOutputContent('task-20260610-001', 'report.md');
       expect(content).toBe(chineseContent);
     });
 
-    test('reads JSON output file correctly', () => {
+    test('reads JSON output file correctly', async () => {
       fileManager.createTask('task-20260610-001', 'a.md', 'b.md');
       const outputDir = path.join(tempDir, 'task-20260610-001', 'output');
       const jsonContent = JSON.stringify({ total_questions: 10, score_distribution: { score_1: 2, score_2: 3, score_3: 5 } });
       fs.writeFileSync(path.join(outputDir, 'score-summary.json'), jsonContent);
       
-      const content = fileManager.getOutputContent('task-20260610-001', 'score-summary.json');
+      const content = await fileManager.getOutputContent('task-20260610-001', 'score-summary.json');
       expect(JSON.parse(content)).toEqual({ total_questions: 10, score_distribution: { score_1: 2, score_2: 3, score_3: 5 } });
     });
   });

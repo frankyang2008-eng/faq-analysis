@@ -165,61 +165,61 @@ describe('ConfigManager', () => {
   });
 
   describe('addAgent()', () => {
-    test('adds new agent successfully', () => {
+    test('adds new agent successfully', async () => {
       const newAgent = { id: 'agent-3', name: 'Three', model: 'model-c/v3', thinking: 'low' };
-      const result = configManager.addAgent(newAgent);
+      const result = await configManager.addAgent(newAgent);
       expect(result.id).toBe('agent-3');
       
       const agents = configManager.getAgents();
       expect(agents.length).toBe(3);
     });
 
-    test('throws on duplicate id', () => {
-      expect(() => {
-        configManager.addAgent({ id: 'agent-1', name: 'Dup', model: 'x/v1' });
-      }).toThrow('已存在');
+    test('throws on duplicate id', async () => {
+      await expect(
+        configManager.addAgent({ id: 'agent-1', name: 'Dup', model: 'x/v1' })
+      ).rejects.toThrow('已存在');
     });
 
-    test('throws on invalid config', () => {
-      expect(() => {
-        configManager.addAgent({ id: 'new', model: 'x', timeout: 5 });
-      }).toThrow('验证失败');
+    test('throws on invalid config', async () => {
+      await expect(
+        configManager.addAgent({ id: 'new', model: 'x', timeout: 5 })
+      ).rejects.toThrow('验证失败');
     });
   });
 
   describe('updateAgent()', () => {
-    test('updates agent fields', () => {
-      const result = configManager.updateAgent('agent-1', { timeout: 900 });
+    test('updates agent fields', async () => {
+      const result = await configManager.updateAgent('agent-1', { timeout: 900 });
       expect(result.timeout).toBe(900);
       expect(result.id).toBe('agent-1');
     });
 
-    test('throws on non-existent agent', () => {
-      expect(() => {
-        configManager.updateAgent('non-existent', { timeout: 300 });
-      }).toThrow('不存在');
+    test('throws on non-existent agent', async () => {
+      await expect(
+        configManager.updateAgent('non-existent', { timeout: 300 })
+      ).rejects.toThrow('不存在');
     });
   });
 
   describe('deleteAgent()', () => {
-    test('deletes agent', () => {
-      configManager.deleteAgent('agent-2');
+    test('deletes agent', async () => {
+      await configManager.deleteAgent('agent-2');
       const agents = configManager.getAgents();
       expect(agents.length).toBe(1);
       expect(agents[0].id).toBe('agent-1');
     });
 
-    test('throws when deleting last agent', () => {
-      configManager.deleteAgent('agent-2');
-      expect(() => {
-        configManager.deleteAgent('agent-1');
-      }).toThrow('最后一个');
+    test('throws when deleting last agent', async () => {
+      await configManager.deleteAgent('agent-2');
+      await expect(
+        configManager.deleteAgent('agent-1')
+      ).rejects.toThrow('最后一个');
     });
 
-    test('throws on non-existent agent', () => {
-      expect(() => {
-        configManager.deleteAgent('no-such');
-      }).toThrow('不存在');
+    test('throws on non-existent agent', async () => {
+      await expect(
+        configManager.deleteAgent('no-such')
+      ).rejects.toThrow('不存在');
     });
   });
 
@@ -237,49 +237,47 @@ describe('ConfigManager', () => {
   });
 
   describe('saveAgents()', () => {
-    test('saves agents array', () => {
+    test('saves agents array', async () => {
       const newAgents = [
         { id: 'new-1', name: 'New One', model: 'new-model', default: true }
       ];
-      configManager.saveAgents(newAgents);
+      await configManager.saveAgents(newAgents);
       const agents = configManager.getAgents();
       expect(agents.length).toBe(1);
       expect(agents[0].id).toBe('new-1');
     });
 
-    test('throws on empty array', () => {
-      expect(() => configManager.saveAgents([])).toThrow('不能为空');
+    test('throws on empty array', async () => {
+      await expect(configManager.saveAgents([])).rejects.toThrow('不能为空');
     });
   });
 
   describe('updateAgent() extended', () => {
-    test('does not allow changing agent id', () => {
-      const result = configManager.updateAgent('agent-1', { id: 'hacked-id', timeout: 300 });
-      // id should remain unchanged
+    test('does not allow changing agent id', async () => {
+      const result = await configManager.updateAgent('agent-1', { id: 'hacked-id', timeout: 300 });
       expect(result.id).toBe('agent-1');
     });
 
-    test('preserves other fields when updating one field', () => {
-      const result = configManager.updateAgent('agent-1', { timeout: 900 });
+    test('preserves other fields when updating one field', async () => {
+      const result = await configManager.updateAgent('agent-1', { timeout: 900 });
       expect(result.timeout).toBe(900);
       expect(result.model).toBe('model-a/v1');
       expect(result.thinking).toBe('high');
       expect(result.name).toBe('Agent One');
     });
 
-    test('validates merged config before saving', () => {
-      expect(() => {
-        configManager.updateAgent('agent-1', { timeout: 5 });
-      }).toThrow('验证失败');
+    test('validates merged config before saving', async () => {
+      await expect(
+        configManager.updateAgent('agent-1', { timeout: 5 })
+      ).rejects.toThrow('验证失败');
     });
   });
 
   describe('getDefaultAgent() extended', () => {
-    test('falls back to first agent when no default is set', () => {
-      // Remove default flag from all agents
+    test('falls back to first agent when no default is set', async () => {
       const agents = configManager.getAgents();
       const updatedAgents = agents.map(a => ({ ...a, default: undefined }));
-      configManager.saveAgents(updatedAgents);
+      await configManager.saveAgents(updatedAgents);
       
       const defaultAgent = configManager.getDefaultAgent();
       expect(defaultAgent).not.toBeNull();
@@ -301,26 +299,22 @@ describe('ConfigManager', () => {
   });
 
   describe('backup mechanism', () => {
-    test('creates backup file after addAgent', () => {
-      configManager.addAgent({ id: 'agent-backup', name: 'Backup', model: 'm/v1' });
+    test('creates backup file after addAgent', async () => {
+      await configManager.addAgent({ id: 'agent-backup', name: 'Backup', model: 'm/v1' });
       const backupPath = path.join(configDir, 'agents.json.bak');
       expect(fs.existsSync(backupPath)).toBe(true);
     });
 
-    test('backup contains previous config state', () => {
-      // Get initial state
+    test('backup contains previous config state', async () => {
       const initialAgents = configManager.getAgents();
       expect(initialAgents.length).toBe(2);
       
-      // Add a new agent
-      configManager.addAgent({ id: 'agent-new', name: 'New', model: 'm/v1' });
+      await configManager.addAgent({ id: 'agent-new', name: 'New', model: 'm/v1' });
       
-      // Backup should contain the 2-agent state
       const backupPath = path.join(configDir, 'agents.json.bak');
       const backupContent = JSON.parse(fs.readFileSync(backupPath, 'utf-8'));
       expect(backupContent.agents.length).toBe(2);
       
-      // Current should have 3
       expect(configManager.getAgents().length).toBe(3);
     });
   });
@@ -368,16 +362,16 @@ describe('ConfigManager', () => {
   });
 
   describe('addAgent() extended', () => {
-    test('throws when agent has no id', () => {
-      expect(() => {
-        configManager.addAgent({ name: 'NoId', model: 'm/v1' });
-      }).toThrow();
+    test('throws when agent has no id', async () => {
+      await expect(
+        configManager.addAgent({ name: 'NoId', model: 'm/v1' })
+      ).rejects.toThrow();
     });
 
-    test('throws when agent is null', () => {
-      expect(() => {
-        configManager.addAgent(null);
-      }).toThrow();
+    test('throws when agent is null', async () => {
+      await expect(
+        configManager.addAgent(null)
+      ).rejects.toThrow();
     });
   });
 });

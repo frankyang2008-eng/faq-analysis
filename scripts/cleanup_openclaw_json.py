@@ -29,7 +29,27 @@ from pathlib import Path
 from datetime import datetime
 
 
-def cleanup(path: Path, *, owner_uid_gid: str = "1000:1000") -> None:
+def _detect_container_uid_gid() -> str:
+    """从 Dockerfile.v2 自动检测容器 USER 的 uid:gid"""
+    import os
+    dockerfile = Path(__file__).resolve().parent.parent / "Dockerfile.v2"
+    if dockerfile.exists():
+        for line in dockerfile.read_text().splitlines():
+            if line.startswith("USER "):
+                user = line.split()[1]
+                try:
+                    import pwd, grp
+                    pw = pwd.getpwnam(user)
+                    gr = grp.getgrgid(pw.pw_gid)
+                    return f"{pw.pw_uid}:{gr.gr_gid}"
+                except (ImportError, KeyError):
+                    pass
+    return "1000:1000"
+
+
+def cleanup(path: Path, *, owner_uid_gid: str | None = None) -> None:
+    if owner_uid_gid is None:
+        owner_uid_gid = _detect_container_uid_gid()
     backup = path.with_name(
         f"{path.name}.before-cleanup-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
     )

@@ -1,15 +1,21 @@
 'use strict';
 
 const EventEmitter = require('events');
+const log = require('../utils/logger').createLogger('queueManager');
 
 class QueueManager extends EventEmitter {
   constructor() {
     super();
-    this.queue = [];          // 排队任务列表 [{taskId, agentId, enqueuedAt}]
-    this.running = new Map(); // taskId → {taskId, agentId, startedAt}
+    this.queue = [];
+    this.running = new Map();
     this.MAX_CONCURRENT = 3;
     this.MAX_PER_AGENT = 1;
     this.MAX_QUEUE_PER_AGENT = 3;
+    this._onEnqueue = null; // 持久化回调：server.js 注入
+  }
+
+  setPersistCallback(cb) {
+    this._onEnqueue = cb;
   }
 
   /**
@@ -37,7 +43,12 @@ class QueueManager extends EventEmitter {
     this.queue.push(entry);
     const position = this.queue.length - 1;
 
-    console.log(`[QueueManager] Task ${taskId} enqueued for agent ${agentId} at position ${position}. Queue length: ${this.queue.length}`);
+    // 持久化 queuedAt 到 meta（通过回调，避免循环依赖）
+    if (typeof this._onEnqueue === 'function') {
+      try { this._onEnqueue(taskId, entry.enqueuedAt); } catch (_) { /* 持久化失败不阻塞入队 */ }
+    }
+
+    log.info(`[QueueManager] Task ${taskId} enqueued for agent ${agentId} at position ${position}. Queue length: ${this.queue.length}`);
     return { success: true, position };
   }
 
@@ -49,7 +60,7 @@ class QueueManager extends EventEmitter {
     const toDispatch = [];
 
     if (this.running.size >= this.MAX_CONCURRENT) {
-      console.log(`[QueueManager] tryDispatch: running=${this.running.size}/${this.MAX_CONCURRENT}, no slots available`);
+      log.info(`[QueueManager] tryDispatch: running=${this.running.size}/${this.MAX_CONCURRENT}, no slots available`);
       return toDispatch;
     }
 
@@ -83,10 +94,10 @@ class QueueManager extends EventEmitter {
     }
 
     if (toDispatch.length > 0) {
-      console.log(`[QueueManager] tryDispatch: dispatching ${toDispatch.length} task(s): ${toDispatch.map(t => t.taskId).join(', ')}`);
+      log.info(`[QueueManager] tryDispatch: dispatching ${toDispatch.length} task(s): ${toDispatch.map(t => t.taskId).join(', ')}`);
       this.emit('dispatch', toDispatch);
     } else {
-      console.log(`[QueueManager] tryDispatch: no tasks ready to dispatch. running=${this.running.size}, queued=${this.queue.length}`);
+      log.info(`[QueueManager] tryDispatch: no tasks ready to dispatch. running=${this.running.size}, queued=${this.queue.length}`);
     }
 
     return toDispatch;
@@ -98,7 +109,7 @@ class QueueManager extends EventEmitter {
   markRunning(taskId, agentId) {
     const entry = { taskId, agentId, startedAt: new Date().toISOString() };
     this.running.set(taskId, entry);
-    console.log(`[QueueManager] Task ${taskId} (agent: ${agentId}) marked as running. Total running: ${this.running.size}`);
+    log.info(`[QueueManager] Task ${taskId} (agent: ${agentId}) marked as running. Total running: ${this.running.size}`);
   }
 
   /**
@@ -107,11 +118,11 @@ class QueueManager extends EventEmitter {
   complete(taskId) {
     const entry = this.running.get(taskId);
     if (!entry) {
-      console.log(`[QueueManager] complete: task ${taskId} not found in running map`);
+      log.info(`[QueueManager] complete: task ${taskId} not found in running map`);
       return;
     }
     this.running.delete(taskId);
-    console.log(`[QueueManager] Task ${taskId} completed. Running: ${this.running.size}, Queued: ${this.queue.length}`);
+    log.info(`[QueueManager] Task ${taskId} completed. Running: ${this.running.size}, Queued: ${this.queue.length}`);
     this.tryDispatch();
   }
 
@@ -121,11 +132,11 @@ class QueueManager extends EventEmitter {
   fail(taskId) {
     const entry = this.running.get(taskId);
     if (!entry) {
-      console.log(`[QueueManager] fail: task ${taskId} not found in running map`);
+      log.info(`[QueueManager] fail: task ${taskId} not found in running map`);
       return;
     }
     this.running.delete(taskId);
-    console.log(`[QueueManager] Task ${taskId} failed. Running: ${this.running.size}, Queued: ${this.queue.length}`);
+    log.info(`[QueueManager] Task ${taskId} failed. Running: ${this.running.size}, Queued: ${this.queue.length}`);
     this.tryDispatch();
   }
 
@@ -135,11 +146,11 @@ class QueueManager extends EventEmitter {
   cancel(taskId) {
     const index = this.queue.findIndex(t => t.taskId === taskId);
     if (index === -1) {
-      console.log(`[QueueManager] cancel: task ${taskId} not found in queue`);
+      log.info(`[QueueManager] cancel: task ${taskId} not found in queue`);
       return false;
     }
     this.queue.splice(index, 1);
-    console.log(`[QueueManager] Task ${taskId} cancelled from queue. Queued: ${this.queue.length}`);
+    log.info(`[QueueManager] Task ${taskId} cancelled from queue. Queued: ${this.queue.length}`);
     return true;
   }
 
@@ -191,7 +202,7 @@ class QueueManager extends EventEmitter {
    * @param {Array} analyzingTasks - [{taskId, agentId, startedAt}] 需要标记为运行中的任务
    */
   restore(queuedTasks = [], analyzingTasks = []) {
-    console.log(`[QueueManager] Restoring state: ${analyzingTasks.length} running, ${queuedTasks.length} queued`);
+    log.info(`[QueueManager] Restoring state: ${analyzingTasks.length} running, ${queuedTasks.length} queued`);
 
     // 恢复运行中的任务
     for (const task of analyzingTasks) {
@@ -200,7 +211,7 @@ class QueueManager extends EventEmitter {
         agentId: task.agentId,
         startedAt: task.startedAt || new Date().toISOString()
       });
-      console.log(`[QueueManager] Restored running task: ${task.taskId} (agent: ${task.agentId})`);
+      log.info(`[QueueManager] Restored running task: ${task.taskId} (agent: ${task.agentId})`);
     }
 
     // 恢复排队中的任务
@@ -210,10 +221,10 @@ class QueueManager extends EventEmitter {
         agentId: task.agentId,
         enqueuedAt: task.enqueuedAt || new Date().toISOString()
       });
-      console.log(`[QueueManager] Restored queued task: ${task.taskId} (agent: ${task.agentId})`);
+      log.info(`[QueueManager] Restored queued task: ${task.taskId} (agent: ${task.agentId})`);
     }
 
-    console.log(`[QueueManager] Restore complete. Running: ${this.running.size}, Queued: ${this.queue.length}`);
+    log.info(`[QueueManager] Restore complete. Running: ${this.running.size}, Queued: ${this.queue.length}`);
   }
 }
 

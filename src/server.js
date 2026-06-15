@@ -3,6 +3,9 @@ const path = require('path');
 const cors = require('cors');
 const config = require('./utils/config');
 const { apiKeyAuth } = require('./middleware/auth');
+const queueManager = require('./services/queueManager');
+const fileManager = require('./services/fileManager');
+const log = require('./utils/logger').createLogger('server');
 
 const app = express();
 
@@ -16,7 +19,7 @@ try {
 
 // Middleware
 app.use(cors());
-app.use(express.json());
+app.use(express.json({ limit: '10mb' }));
 app.use(express.static(path.join(__dirname, '../public')));
 
 // 细粒度速率限制
@@ -121,7 +124,7 @@ app.use('/api/*', (req, res) => {
 // 全局错误处理器
 app.use((err, req, res, next) => {
   // 记录详细错误到控制台（仅管理员可见）
-  console.error(`[${new Date().toISOString()}] Error:`, err.stack || err.message);
+  log.error(`[${new Date().toISOString()}] Error:`, err.stack || err.message);
 
   // 对外返回脱敏信息
   const statusCode = err.statusCode || err.status || 500;
@@ -135,74 +138,82 @@ app.use((err, req, res, next) => {
 
 // 未捕获异常处理
 process.on('uncaughtException', (err) => {
-  console.error('[FATAL] Uncaught Exception:', err);
+  log.error('[FATAL] Uncaught Exception:', err);
   process.exit(1);
 });
 
 process.on('unhandledRejection', (reason) => {
-  console.error('[FATAL] Unhandled Rejection:', reason);
+  log.error('[FATAL] Unhandled Rejection:', reason);
   process.exit(1);
+});
+
+// 注入队列持久化回调：入队时同步写入 meta
+queueManager.setPersistCallback((taskId, enqueuedAt) => {
+  fileManager.updateMeta(taskId, { status: 'queued', queuedAt: enqueuedAt }).catch(() => {});
 });
 
 // 恢复队列状态（服务启动时调用）
 async function restoreQueue() {
   try {
-    const queueManager = require('./services/queueManager');
-    const fileManager = require('./services/fileManager');
-
     const tasks = await fileManager.listTasks();
     const queuedTasks = [];
     const analyzingTasks = [];
 
     for (const task of tasks) {
       if (task.status === 'queued') {
-        queuedTasks.push({ taskId: task.id, agentId: task.agentId });
+        queuedTasks.push({
+          taskId: task.id,
+          agentId: task.agentId,
+          enqueuedAt: task.queuedAt || task.createdAt
+        });
       } else if (task.status === 'analyzing') {
-        // 重启恢复策略（需求 #5：移除自动 status='failed'）：
-        //   - 三件套完整 → 标 completed（确实跑完了）
-        //   - 否则 → 仅写 failReason / failCategory，保持 status=analyzing
-        //     由用户在 UI 主动决定"放弃"或"重试"
-        const output = fileManager.checkOutput(task.id);
+        const output = await fileManager.checkOutput(task.id);
         if (output.complete) {
-          fileManager.updateMeta(task.id, {
+          await fileManager.updateMeta(task.id, {
             status: 'completed',
             completedAt: new Date().toISOString()
           });
-          console.log(`[Server] 重启恢复: 任务 ${task.id} 已有完整输出，标记为 completed`);
+          log.info(`[Server] 重启恢复: 任务 ${task.id} 已有完整输出，标记为 completed`);
         } else {
           const reason = output.hasOutput
             ? `服务重启，agent 进程已终止，产物不完整（缺 ${output.missing.join(', ')}），请用户决定是否放弃或重试`
             : '服务重启，agent 进程已终止，请用户决定是否放弃或重试';
-          fileManager.updateMeta(task.id, {
+          await fileManager.updateMeta(task.id, {
             failReason: reason,
             failCategory: 'restart-recovery'
-            // 故意不写 status：保持 analyzing 让用户决策
           });
-          console.log(`[Server] 重启恢复: 任务 ${task.id} ${output.hasOutput ? '产物不完整' : '无输出'}，保持 analyzing 等待用户决策`);
+          log.info(`[Server] 重启恢复: 任务 ${task.id} ${output.hasOutput ? '产物不完整' : '无输出'}，保持 analyzing 等待用户决策`);
         }
+        analyzingTasks.push({
+          taskId: task.id,
+          agentId: task.agentId,
+          startedAt: task.triggeredAt || task.createdAt
+        });
       }
     }
 
-    if (queuedTasks.length > 0) {
-      queueManager.restore(queuedTasks, []);
-      console.log(`[Server] 队列恢复: ${queuedTasks.length} 个排队任务`);
-      // 恢复后尝试调度
+    // 按入队时间排序，保证 FIFO
+    queuedTasks.sort((a, b) => (a.enqueuedAt || '').localeCompare(b.enqueuedAt || ''));
+
+    if (queuedTasks.length > 0 || analyzingTasks.length > 0) {
+      queueManager.restore(queuedTasks, analyzingTasks);
+      log.info(`[Server] 队列恢复: ${analyzingTasks.length} 运行中, ${queuedTasks.length} 排队中`);
       queueManager.tryDispatch();
     }
   } catch (err) {
-    console.error('[Server] 队列恢复失败:', err.message);
+    log.error('[Server] 队列恢复失败:', err.message);
   }
 }
 
 // Start server
 if (require.main === module) {
   app.listen(config.port, () => {
-    console.log(`FAQ Upload Platform running on port ${config.port}`);
-    console.log(`Data directory: ${config.dataDir}`);
+    log.info(`FAQ Upload Platform running on port ${config.port}`);
+    log.info(`Data directory: ${config.dataDir}`);
     if (process.env.API_KEY) {
-      console.log('API Key authentication: ENABLED');
+      log.info('API Key authentication: ENABLED');
     } else {
-      console.log('API Key authentication: DISABLED (no API_KEY env)');
+      log.info('API Key authentication: DISABLED (no API_KEY env)');
     }
     restoreQueue();
   });

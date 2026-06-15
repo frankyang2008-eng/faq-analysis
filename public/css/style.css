@@ -396,6 +396,199 @@ select.input-field {
   margin-top: 4px;
 }
 
+/* ============================================================
+   Score Dashboard — Apple tech aesthetic
+   ============================================================ */
+.score-dashboard {
+  background: linear-gradient(135deg, rgba(255,255,255,0.9) 0%, rgba(250,250,252,0.95) 100%);
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  border: 1px solid rgba(0,0,0,0.06);
+  border-radius: var(--radius-xl);
+  padding: 28px;
+  margin-bottom: 20px;
+  box-shadow: 0 2px 16px rgba(0,0,0,0.04), 0 0 0 0.5px rgba(0,0,0,0.04);
+}
+
+.score-dashboard-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 24px;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.score-dashboard-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--apple-text-primary);
+  letter-spacing: -0.01em;
+}
+
+.score-dashboard-icon {
+  width: 20px;
+  height: 20px;
+  color: var(--apple-blue);
+}
+
+.score-dashboard-meta {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.score-meta-badge {
+  font-size: 12px;
+  font-weight: 500;
+  padding: 4px 10px;
+  border-radius: 20px;
+  background: rgba(0,122,255,0.06);
+  color: var(--apple-blue);
+  letter-spacing: -0.01em;
+}
+
+.score-meta-badge.score-meta-pass {
+  background: rgba(52,199,89,0.08);
+  color: #248A3D;
+}
+
+.score-meta-badge.score-meta-usable {
+  background: rgba(0,122,255,0.06);
+  color: var(--apple-blue);
+}
+
+/* Donut charts */
+.score-donuts {
+  display: flex;
+  gap: 20px;
+  justify-content: center;
+  margin-bottom: 24px;
+  flex-wrap: wrap;
+}
+
+.score-donut-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  position: relative;
+}
+
+.score-donut {
+  width: 110px;
+  height: 110px;
+  filter: drop-shadow(0 2px 8px rgba(0,0,0,0.06));
+}
+
+.donut-track {
+  opacity: 0.4;
+}
+
+.donut-fill {
+  transition: stroke-dasharray 1.2s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.score-donut-center {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, calc(-50% - 6px));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  pointer-events: none;
+}
+
+.donut-pct {
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1;
+}
+
+.donut-count {
+  font-size: 11px;
+  color: var(--apple-text-tertiary);
+  margin-top: 2px;
+}
+
+.score-donut-label {
+  text-align: center;
+}
+
+.donut-score-name {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.donut-score-desc {
+  font-size: 11px;
+  color: var(--apple-text-tertiary);
+  margin-top: 1px;
+}
+
+/* Progress bar stack */
+.score-bar-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.score-bar-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.score-bar-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 72px;
+}
+
+.score-bar-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.score-bar-name {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--apple-text-secondary);
+}
+
+.score-bar-track {
+  flex: 1;
+  height: 8px;
+  background: rgba(0,0,0,0.05);
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.score-bar-fill {
+  height: 100%;
+  border-radius: 4px;
+  min-width: 2px;
+  transition: width 1.2s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.score-bar-num {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--apple-text-primary);
+  min-width: 28px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
 /* --- Drop Zone --- */
 .drop-zone {
   border: 2px dashed var(--apple-gray-300);
