@@ -268,7 +268,7 @@ phase3_build() {
         -f Dockerfile.v2 \
         -t "${IMAGE_REPO}:${NEW_IMAGE_TAG}" \
         --build-arg "OPENCLAW_VERSION=${NEW_VERSION}" \
-        . 2>&1 | tee -a "$LOG_FILE" | tail -20 || {
+        . 2>&1 | tee -a "$LOG_FILE" || {
             fail "docker build 失败，错误详情（最后 30 行）："
             tail -30 "$LOG_FILE" >&2
             die "docker build 失败"
