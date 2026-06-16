@@ -24,9 +24,14 @@ Thumbs.db
 
 # Backup files
 *.bak
+.backup/
 
 # Agent runtime config (use agents.json.example as template)
 config/agents.json
+
+# Python
+__pycache__/
+*.pyc
 
 # Logs
 *.log

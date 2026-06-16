@@ -15,7 +15,7 @@
 #   1   存在 FAIL
 #   2   存在 WARN（无 FAIL）
 #
-# 验证维度（9 维度，30+ 检查项）：
+# 验证维度（11 维度，35+ 检查项）：
 #   1. 容器基础状态
 #   2. 网络与端口
 #   3. OpenClaw 二进制与运行时文件
@@ -24,7 +24,9 @@
 #   6. agent 配置
 #   7. 配置文件完整性
 #   8. 数据卷归属与可写性
-#   9. 性能基准
+#   9. 关键配置文件（SKILL.md / AGENTS.md）
+#   10. 磁盘空间
+#   11. 性能基准
 # =============================================================================
 
 set -Eeuo pipefail
@@ -37,6 +39,7 @@ source "$SCRIPT_DIR/lib/docker-helpers.sh"
 JSON_OUT=""
 QUIET=false
 SKIP_PERF=false
+ASSUME_YES=false
 
 usage() {
     cat <<'EOF'
@@ -60,6 +63,7 @@ while [ $# -gt 0 ]; do
         --quiet)      QUIET=true; shift ;;
         --skip-perf)  SKIP_PERF=true; shift ;;
         --container)  CONTAINER_NAME="$2"; shift 2 ;;
+        --yes)        ASSUME_YES=true; shift ;;
         -h|--help)    usage; exit 0 ;;
         *) die "未知参数: $1（用 --help 查看用法）" ;;
     esac
@@ -74,17 +78,17 @@ declare -a CHECKS=()  # 用于 JSON 导出
 check_pass() {
     PASS=$((PASS+1))
     [ "$QUIET" = "true" ] || printf '  %b✅ PASS%b %s\n' "$GREEN" "$NC" "$1"
-    CHECKS+=("$(printf '{"status":"PASS","name":"%s"}' "$(echo "$1" | sed 's/"/\\"/g')")")
+    CHECKS+=("$(printf '{"status":"PASS","name":%s}' "$(printf '%s' "$1" | jq -Rsa .)")")
 }
 check_fail() {
     FAIL=$((FAIL+1))
     [ "$QUIET" = "true" ] || printf '  %b❌ FAIL%b %s\n' "$RED" "$NC" "$1"
-    CHECKS+=("$(printf '{"status":"FAIL","name":"%s"}' "$(echo "$1" | sed 's/"/\\"/g')")")
+    CHECKS+=("$(printf '{"status":"FAIL","name":%s}' "$(printf '%s' "$1" | jq -Rsa .)")")
 }
 check_warn() {
     WARN=$((WARN+1))
     [ "$QUIET" = "true" ] || printf '  %b⚠️  WARN%b %s\n' "$YELLOW" "$NC" "$1"
-    CHECKS+=("$(printf '{"status":"WARN","name":"%s"}' "$(echo "$1" | sed 's/"/\\"/g')")")
+    CHECKS+=("$(printf '{"status":"WARN","name":%s}' "$(printf '%s' "$1" | jq -Rsa .)")")
 }
 
 print_header() {
@@ -173,12 +177,15 @@ verify_network() {
         check_warn "宿主机 38789 不通"
     fi
 
-    # 网络归属
+    # 网络归属（从 compose 文件动态读取，避免硬编码）
     local net; net=$(docker inspect "$CONTAINER_NAME" --format='{{range $k,$v := .NetworkSettings.Networks}}{{$k}}{{end}}' 2>/dev/null)
-    if [ "$net" = "faq-v2-net" ]; then
-        check_pass "容器网络: $net"
+    local compose_net; compose_net=$(sed -n '/^networks:/,/^$/s/.*name: *//p' "$PROJECT_DIR/$COMPOSE_FILE_NAME" 2>/dev/null | head -1 | tr -d ' ' || echo "")
+    if [ -n "$compose_net" ] && [ "$net" = "$compose_net" ]; then
+        check_pass "容器网络: $net（与 compose 一致）"
+    elif [ -n "$net" ]; then
+        check_warn "容器网络: $net（compose 期望: ${compose_net:-未指定}）"
     else
-        check_warn "容器网络非预期: $net"
+        check_warn "无法获取容器网络"
     fi
 }
 
@@ -333,7 +340,11 @@ verify_config() {
         ".models.providers"
     )
     local config_json
-    config_json=$(docker exec "$CONTAINER_NAME" cat /home/node/.openclaw/openclaw.json 2>/dev/null)
+    config_json=$(docker exec "$CONTAINER_NAME" cat /home/node/.openclaw/openclaw.json 2>/dev/null || true)
+    if [ -z "$config_json" ]; then
+        check_fail "无法读取 openclaw.json"
+        return 1
+    fi
     for path in "${required_paths[@]}"; do
         if echo "$config_json" | jq -e "$path" >/dev/null 2>&1; then
             check_pass "字段存在: $path"
@@ -348,7 +359,7 @@ verify_config() {
         ".channels.feishu"
     )
     for path in "${deprecated_paths[@]}"; do
-        local val; val=$(echo "$config_json" | jq -r "$path // empty" 2>/dev/null)
+        local val; val=$(echo "$config_json" | jq -r "$path" 2>/dev/null || true)
         if [ -z "$val" ] || [ "$val" = "null" ]; then
             check_pass "废弃字段已清理: $path"
         else
@@ -362,16 +373,16 @@ verify_config() {
     done
 
     # memorySearch 必须 disabled
-    local ms_enabled; ms_enabled=$(echo "$config_json" | jq -r '.agents.defaults.memorySearch.enabled // "missing"' 2>/dev/null)
+    local ms_enabled; ms_enabled=$(echo "$config_json" | jq -r '.agents.defaults.memorySearch.enabled' 2>/dev/null || echo "missing")
     case "$ms_enabled" in
         false)   check_pass "memorySearch.enabled = false（已禁用）" ;;
         true)    check_warn "memorySearch.enabled = true（建议禁用以减少噪音）" ;;
-        missing) check_pass "memorySearch 字段缺失（默认未启用，等同禁用）" ;;
+        missing|null|"") check_pass "memorySearch 未启用（默认禁用）" ;;
         *)       check_warn "memorySearch.enabled 异常值: $ms_enabled" ;;
     esac
 
     # bind 必须 lan/loopback（不能是 IP 字面量）
-    local bind; bind=$(echo "$config_json" | jq -r '.gateway.bind // ""' 2>/dev/null)
+    local bind; bind=$(echo "$config_json" | jq -r '.gateway.bind' 2>/dev/null || echo "")
     case "$bind" in
         loopback|lan|tailnet|auto|custom) check_pass "gateway.bind = $bind（合法值）" ;;
         *) check_fail "gateway.bind 非法: '$bind'（应为 loopback/lan/tailnet/auto/custom）" ;;
@@ -413,16 +424,78 @@ verify_volumes() {
 }
 
 # ============================================================================
-# 维度 9: 性能基准
+# 维度 9: 关键配置文件（SKILL.md / AGENTS.md）
+# ============================================================================
+verify_skill_files() {
+    print_section "9. 关键配置文件"
+
+    # SKILL.md 存在且含版本号
+    local skill_path="/home/node/.openclaw/skills/faq-analysis/SKILL.md"
+    if docker exec "$CONTAINER_NAME" sh -c "[ -f '$skill_path' ]" 2>/dev/null; then
+        local skill_ver; skill_ver=$(docker exec "$CONTAINER_NAME" sh -c "grep -oP 'version:\s*\K[0-9.]+' '$skill_path' 2>/dev/null | head -1" 2>/dev/null || echo "")
+        if [ -n "$skill_ver" ]; then
+            check_pass "SKILL.md 存在 (version: $skill_ver)"
+        else
+            check_warn "SKILL.md 存在但无版本号"
+        fi
+        local skill_lines; skill_lines=$(docker exec "$CONTAINER_NAME" sh -c "wc -l < '$skill_path'" 2>/dev/null | tr -d ' ' || echo "0")
+        if [ "${skill_lines:-0}" -gt 100 ]; then
+            check_pass "SKILL.md 行数: $skill_lines（正常）"
+        else
+            check_warn "SKILL.md 行数: $skill_lines（可能不完整）"
+        fi
+    else
+        check_fail "SKILL.md 缺失: $skill_path"
+    fi
+
+    # AGENTS.md 存在
+    local agents_path="/home/node/.openclaw/workspace/AGENTS.md"
+    if docker exec "$CONTAINER_NAME" sh -c "[ -f '$agents_path' ]" 2>/dev/null; then
+        local agents_lines; agents_lines=$(docker exec "$CONTAINER_NAME" sh -c "wc -l < '$agents_path'" 2>/dev/null | tr -d ' ' || echo "0")
+        if [ "${agents_lines:-0}" -gt 10 ]; then
+            check_pass "AGENTS.md 存在 ($agents_lines 行)"
+        else
+            check_warn "AGENTS.md 行数: $agents_lines（可能不完整）"
+        fi
+    else
+        check_fail "AGENTS.md 缺失: $agents_path"
+    fi
+}
+
+# ============================================================================
+# 维度 10: 磁盘空间
+# ============================================================================
+verify_disk_space() {
+    print_section "10. 磁盘空间"
+
+    local paths_to_check=(
+        "/home/node/.openclaw"
+        "/app/data"
+    )
+    for p in "${paths_to_check[@]}"; do
+        local avail_kb; avail_kb=$(docker exec "$CONTAINER_NAME" sh -c "df -k '$p' 2>/dev/null | awk 'NR==2{print \$4}'" 2>/dev/null || echo "0")
+        local avail_mb=$(( avail_kb / 1024 ))
+        if [ "$avail_mb" -gt 1024 ]; then
+            check_pass "$p 可用空间: ${avail_mb}MB"
+        elif [ "$avail_mb" -gt 256 ]; then
+            check_warn "$p 可用空间仅 ${avail_mb}MB（建议 > 1GB）"
+        else
+            check_fail "$p 可用空间不足: ${avail_mb}MB"
+        fi
+    done
+}
+
+# ============================================================================
+# 维度 11: 性能基准
 # ============================================================================
 verify_performance() {
-    [ "$SKIP_PERF" = "true" ] && { print_section "9. 性能基准（已跳过）"; return; }
-    print_section "9. 性能基准"
+    [ "$SKIP_PERF" = "true" ] && { print_section "11. 性能基准（已跳过）"; return; }
+    print_section "11. 性能基准"
 
-    # 内存使用
-    local mem_mb; mem_mb=$(docker stats --no-stream --format '{{.MemUsage}}' "$CONTAINER_NAME" 2>/dev/null \
-        | awk -F'/' '{print $1}' | sed 's/MiB//' | awk '{print int($1)}')
-    if [ -n "$mem_mb" ] && [ "$mem_mb" -gt 0 ]; then
+    # 内存使用（用 docker inspect 取结构化数据，避免 docker stats 文本解析差异）
+    local mem_bytes; mem_bytes=$(docker inspect --format='{{.State.MemoryStats.Usage}}' "$CONTAINER_NAME" 2>/dev/null || echo "0")
+    local mem_mb=$(( mem_bytes / 1024 / 1024 ))
+    if [ "$mem_mb" -gt 0 ]; then
         if [ "$mem_mb" -lt 1500 ]; then
             check_pass "内存使用: ${mem_mb}MB（< 1500MB）"
         elif [ "$mem_mb" -lt 2048 ]; then
@@ -434,7 +507,7 @@ verify_performance() {
 
     # /api/health 响应时间
     local elapsed; elapsed=$(docker exec "$CONTAINER_NAME" sh -c \
-        'curl -s -o /dev/null -w "%{time_total}" --max-time 5 http://127.0.0.1:33991/api/health' 2>/dev/null \
+        'LC_NUMERIC=C curl -s -o /dev/null -w "%{time_total}" --max-time 5 http://127.0.0.1:33991/api/health' 2>/dev/null \
         | awk '{print int($1*1000)}')
     if [ -n "$elapsed" ] && [ "$elapsed" -gt 0 ]; then
         if [ "$elapsed" -lt 200 ]; then
@@ -466,6 +539,8 @@ main() {
     verify_agents || true
     verify_config || true
     verify_volumes || true
+    verify_skill_files || true
+    verify_disk_space || true
     verify_performance || true
 
     # 输出汇总

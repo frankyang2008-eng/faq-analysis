@@ -9,6 +9,7 @@
 ARG NODE_IMAGE_REGISTRY=docker.m.daocloud.io/library/
 ARG NPM_REGISTRY=https://registry.npmmirror.com
 ARG DEBIAN_MIRROR=https://mirrors.tuna.tsinghua.edu.cn
+ARG OPENCLAW_VERSION=2026.6.5
 
 # ============================================
 # 阶段 1：构建 OpenClaw 依赖
@@ -18,6 +19,7 @@ FROM ${NODE_IMAGE_REGISTRY}node:24-bookworm AS openclaw-deps
 
 ARG NPM_REGISTRY
 ARG DEBIAN_MIRROR
+ARG OPENCLAW_VERSION
 
 WORKDIR /openclaw-build
 
@@ -37,7 +39,7 @@ RUN corepack enable && \
     pnpm config set registry "${NPM_REGISTRY}"
 
 # 解压 OpenClaw tarball（构建上下文由 build.sh 准备到 build/openclaw-tgz/）
-COPY build/openclaw-tgz/openclaw-2026.6.5.tgz /tmp/openclaw.tgz
+COPY build/openclaw-tgz/openclaw-${OPENCLAW_VERSION}.tgz /tmp/openclaw.tgz
 RUN mkdir -p /openclaw-build && \
     tar -xzf /tmp/openclaw.tgz -C /openclaw-build --strip-components=1 && \
     sed -i '/^patchedDependencies:/,$d' /openclaw-build/pnpm-workspace.yaml && \
