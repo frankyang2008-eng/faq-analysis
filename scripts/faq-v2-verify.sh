@@ -178,10 +178,11 @@ verify_network() {
     fi
 
     # 网络归属（从 compose 文件动态读取，避免硬编码）
-    local net; net=$(docker inspect "$CONTAINER_NAME" --format='{{range $k,$v := .NetworkSettings.Networks}}{{$k}}{{end}}' 2>/dev/null)
+    # 容器可能连接多个网络（如 faq-v2-net + app-network），用空格分隔
+    local net; net=$(docker inspect "$CONTAINER_NAME" --format='{{range $k,$v := .NetworkSettings.Networks}}{{$k}} {{end}}' 2>/dev/null | sed 's/ $//')
     local compose_net; compose_net=$(sed -n '/^networks:/,/^$/s/.*name: *//p' "$PROJECT_DIR/$COMPOSE_FILE_NAME" 2>/dev/null | head -1 | tr -d ' ' || echo "")
-    if [ -n "$compose_net" ] && [ "$net" = "$compose_net" ]; then
-        check_pass "容器网络: $net（与 compose 一致）"
+    if [ -n "$compose_net" ] && echo "$net" | grep -qF "$compose_net"; then
+        check_pass "容器网络: $net（包含 compose 期望: $compose_net）"
     elif [ -n "$net" ]; then
         check_warn "容器网络: $net（compose 期望: ${compose_net:-未指定}）"
     else
