@@ -16,7 +16,7 @@ services:
         NODE_IMAGE_REGISTRY: docker.m.daocloud.io/library/
         NPM_REGISTRY: https://registry.npmmirror.com
         DEBIAN_MIRROR: https://mirrors.tuna.tsinghua.edu.cn
-    image: faq-v2-openclaw:2026.06.15-r11
+    image: faq-v2-openclaw:2026.06.15-r13
     container_name: FAQ-V2
     hostname: faq-v2
     restart: unless-stopped

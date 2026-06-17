@@ -19,7 +19,6 @@ FROM ${NODE_IMAGE_REGISTRY}node:24-bookworm AS openclaw-deps
 
 ARG NPM_REGISTRY
 ARG DEBIAN_MIRROR
-ARG OPENCLAW_VERSION
 
 WORKDIR /openclaw-build
 
@@ -87,7 +86,7 @@ RUN rm -f /etc/apt/sources.list.d/debian.sources && \
     printf 'deb %s/debian-security/ bookworm-security main contrib non-free non-free-firmware\n' "${DEBIAN_MIRROR}" >> /etc/apt/sources.list && \
     apt-get update && \
     apt-get install -y --no-install-recommends \
-        curl git hostname lsof openssl procps python3 tini && \
+        curl git hostname lsof openssl procps tini && \
     rm -rf /var/lib/apt/lists/* && \
     update-ca-certificates
 

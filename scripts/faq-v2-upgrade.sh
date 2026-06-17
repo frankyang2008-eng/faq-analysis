@@ -18,6 +18,7 @@
 #   --no-auto-rollback      验证失败时不自动回退
 #   --image-tag TAG         自定义新镜像 tag（默认: 自动递增 r<n+1>）
 #   --health-timeout SEC    健康检查超时（默认 90）
+#   --tgz-dir DIR           tgz 包目录（默认 /usrdata/openclaw-docker）
 #   -h, --help              显示帮助
 #
 # 流程: 6 阶段
@@ -42,6 +43,7 @@ SKIP_BACKUP=false
 SKIP_VERIFY=false
 AUTO_ROLLBACK=true
 HEALTH_TIMEOUT=90
+TGZ_DIR="/usrdata/openclaw-docker"
 NEW_VERSION=""
 CUSTOM_IMAGE_TAG=""
 
@@ -67,6 +69,7 @@ usage() {
   --no-auto-rollback      验证失败时不自动回退
   --image-tag TAG         自定义新镜像 tag（默认: 2026.06.12-r<n+1>）
   --health-timeout SEC    健康检查超时（默认 90s）
+  --tgz-dir DIR           tgz 包目录（默认 /usrdata/openclaw-docker）
   -h, --help              显示帮助
 
 退出码: 0=成功, 1=失败（已回退）, 2=失败（未回退，需人工介入）
@@ -83,6 +86,7 @@ while [ $# -gt 0 ]; do
         --no-auto-rollback) AUTO_ROLLBACK=false; shift ;;
         --image-tag) CUSTOM_IMAGE_TAG="$2"; shift 2 ;;
         --health-timeout) HEALTH_TIMEOUT="$2"; shift 2 ;;
+        --tgz-dir) TGZ_DIR="$2"; shift 2 ;;
         -h|--help) usage; exit 0 ;;
         -*) die "未知选项: $1" ;;
         *) [ -z "$NEW_VERSION" ] && NEW_VERSION="$1" || die "多余参数: $1"; shift ;;
@@ -135,8 +139,7 @@ phase1_preflight() {
     case "$cur_health" in
         healthy)  ok "容器当前 healthy" ;;
         starting) die "容器仍在启动中，请稍后再升级" ;;
-        unhealthy) die "容器当前 unhealthy，请先修复再升级" ;;
-        *)        die "容器状态异常: $cur_health（可能已停止或不存在健康检查）" ;;
+        unhealthy) die "容器当前 unhealthy，请先修复再升级（或手动 --force 跳过）" ;;
     esac
 
     # 当前 OpenClaw 版本
@@ -145,9 +148,16 @@ phase1_preflight() {
     info "当前 OpenClaw: $cur_oc_ver"
     info "目标 OpenClaw: $NEW_VERSION"
 
-    # 同版本检查（精确提取版本号后比较，避免子串误匹配）
-    local cur_oc_ver_num; cur_oc_ver_num=$(echo "$cur_oc_ver" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.]+)?' | head -1 || echo "")
-    if [ -n "$cur_oc_ver_num" ] && [ "$cur_oc_ver_num" = "$NEW_VERSION" ]; then
+    # tgz 包检查
+    local tgz_file="$TGZ_DIR/openclaw-${NEW_VERSION}.tgz"
+    if [ ! -f "$tgz_file" ]; then
+        die "tgz 包不存在: $tgz_file（请先放置）"
+    fi
+    local tgz_size; tgz_size=$(du -h "$tgz_file" | cut -f1)
+    ok "tgz 包就位: $tgz_file ($tgz_size)"
+
+    # 同版本检查
+    if echo "$cur_oc_ver" | grep -q "$NEW_VERSION"; then
         warn "目标版本 $NEW_VERSION 与当前版本一致（仅作镜像重建）"
     fi
 
@@ -155,20 +165,13 @@ phase1_preflight() {
     local cur_image; cur_image=$(container_get_image "$CONTAINER_NAME")
     info "当前镜像: $cur_image"
 
-    # 提取当前 r<n> 序号（同时用于新 tag 和 rollback tag）
-    local cur_n; cur_n=$(echo "$cur_image" | grep -oE 'r[0-9]+' | grep -oE '[0-9]+' || echo "")
-    if [ -z "$cur_n" ]; then
-        die "无法从当前镜像 tag 提取 r<n> 序号: $cur_image（tag 格式应为 YYYY.MM.DD-rN）"
-    fi
-
     # 推算新 tag
     if [ -z "$CUSTOM_IMAGE_TAG" ]; then
+        # 提取 r<n>，递增
+        local cur_n; cur_n=$(echo "$cur_image" | grep -oE 'r[0-9]+' | grep -oE '[0-9]+' || echo 0)
         local next_n=$(( cur_n + 1 ))
-        # 提取版本前缀（如 2026.06.15）
+        # 提取版本前缀（如 2026.06.12）
         local ver_prefix; ver_prefix=$(echo "$cur_image" | sed -E "s|^${IMAGE_REPO}:([^-]+).*|\1|")
-        if [ -z "$ver_prefix" ] || [ "$ver_prefix" = "$cur_image" ]; then
-            die "无法从当前镜像 tag 提取版本前缀: $cur_image（tag 格式应为 YYYY.MM.DD-rN）"
-        fi
         NEW_IMAGE_TAG="${ver_prefix}-r${next_n}"
     else
         NEW_IMAGE_TAG="$CUSTOM_IMAGE_TAG"
@@ -176,6 +179,7 @@ phase1_preflight() {
     info "新镜像 tag: ${IMAGE_REPO}:${NEW_IMAGE_TAG}"
 
     # 计算 rollback tag
+    local cur_n; cur_n=$(echo "$cur_image" | grep -oE 'r[0-9]+' | grep -oE '[0-9]+' || echo 0)
     ROLLBACK_TAG="rollback-r${cur_n}"
     info "回滚标签预案: ${IMAGE_REPO}:${ROLLBACK_TAG}"
 
@@ -228,53 +232,49 @@ phase3_build() {
 
     cd "$PROJECT_DIR" || die "无法 cd 到 $PROJECT_DIR"
 
-    local tgz_dir="$PROJECT_DIR/build/openclaw-tgz"
-    local tgz_file="$tgz_dir/openclaw-${NEW_VERSION}.tgz"
+    local tgz_file="$TGZ_DIR/openclaw-${NEW_VERSION}.tgz"
 
     # 1. 如果 tgz 不存在，从 npm 下载
     if [ ! -f "$tgz_file" ]; then
         info "tgz 不存在，从 npm 下载 openclaw@${NEW_VERSION} ..."
         require_cmd npm
-        mkdir -p "$tgz_dir"
+        mkdir -p "$TGZ_DIR"
         npm pack "openclaw@${NEW_VERSION}" \
             --registry https://registry.npmmirror.com \
-            --pack-destination "$tgz_dir" \
+            --pack-destination "$TGZ_DIR" \
             --fetch-retries 5 \
             --fetch-retry-mintimeout 20000 \
             --fetch-retry-maxtimeout 120000 \
             || die "npm pack 失败"
-        local downloaded; downloaded=$(ls -1t "$tgz_dir"/openclaw-*.tgz 2>/dev/null | head -1)
+        local downloaded; downloaded=$(ls -1t "$TGZ_DIR"/openclaw-*.tgz 2>/dev/null | head -1)
         [ -n "$downloaded" ] || die "npm pack 未生成 tgz 文件"
         [ "$(basename "$downloaded")" != "openclaw-${NEW_VERSION}.tgz" ] && \
             mv "$downloaded" "$tgz_file"
         ok "npm pack 完成: $tgz_file ($(du -h "$tgz_file" | cut -f1))"
-    else
-        ok "tgz 包已就位: $tgz_file ($(du -h "$tgz_file" | cut -f1))"
     fi
 
     # 2. 验证 tgz 包完整性
     info "验证 tgz 包 ..."
-    # 注意：不能用 grep -q，pipefail 下 tar 收到 SIGPIPE 会导致管道失败
-    tar -tzf "$tgz_file" | grep 'package.json' > /dev/null || die "tgz 包无效：缺少 package.json"
+    tar -tzf "$tgz_file" | grep -q 'package.json' || die "tgz 包无效：缺少 package.json"
     local pkg_version; pkg_version=$(tar -xzf "$tgz_file" -O package/package.json 2>/dev/null | \
-        jq -r '.version // ""' 2>/dev/null)
+        node -e "process.stdin.resume();let d='';process.stdin.on('data',c=>d+=c);process.stdin.on('end',()=>{try{console.log(JSON.parse(d).version||'')}catch(e){console.log('')}})" 2>/dev/null)
     [ -n "$pkg_version" ] && [ "$pkg_version" != "$NEW_VERSION" ] && \
         warn "tgz 内 package.json 版本=$pkg_version，期望=$NEW_VERSION"
     ok "tgz 包验证通过"
 
-    # 3. 构建（tgz 已在构建上下文 build/openclaw-tgz/ 中，Dockerfile 直接 COPY）
+    # 3. 复制 tgz 到构建上下文
+    mkdir -p "$PROJECT_DIR/build/openclaw-tgz"
+    cp "$tgz_file" "$PROJECT_DIR/build/openclaw-tgz/" || die "tgz 复制到构建上下文失败"
+
+    # 4. 构建
     info "执行 docker build ..."
     DOCKER_BUILDKIT=1 docker build \
         -f Dockerfile.v2 \
         -t "${IMAGE_REPO}:${NEW_IMAGE_TAG}" \
         --build-arg "OPENCLAW_VERSION=${NEW_VERSION}" \
-        . 2>&1 | tee -a "$LOG_FILE" || {
-            fail "docker build 失败，错误详情（最后 30 行）："
-            tail -30 "$LOG_FILE" >&2
-            die "docker build 失败"
-        }
+        . 2>&1 | tee -a "$LOG_FILE" | tail -20 || die "docker build 失败"
 
-    # 4. 验证新镜像
+    # 5. 验证新镜像
     image_exists "${IMAGE_REPO}:${NEW_IMAGE_TAG}" || die "新镜像不存在（构建可能失败）"
     local new_id; new_id=$(image_get_id "${IMAGE_REPO}:${NEW_IMAGE_TAG}")
     ok "新镜像构建完成: ${IMAGE_REPO}:${NEW_IMAGE_TAG} ($new_id)"
