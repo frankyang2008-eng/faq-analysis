@@ -103,6 +103,9 @@ services:
       - /usrdata/faq-v2/tasks:/app/data/tasks:rw
       # FAQ-V2 配置（agents.json 等）
       - /usrdata/faq-v2/data/config:/app/config:rw
+      # 开发模式：挂载源码到宿主机，改代码后 restart 即可生效，无需 build
+      - /usrdata/faq-v2/src:/app/src:rw
+      - /usrdata/faq-v2/public:/app/public:rw
 
     # ============================================
     # 安全配置
