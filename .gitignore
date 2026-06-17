@@ -33,6 +33,9 @@ config/agents.json
 __pycache__/
 *.pyc
 
+# CodeGraph
+.codegraph/
+
 # Logs
 *.log
 npm-debug.log*
