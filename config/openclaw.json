@@ -1,0 +1,502 @@
+{
+  "meta": {
+    "lastTouchedVersion": "2026.6.8-beta.2",
+    "lastTouchedAt": "2026-06-16T06:12:47.127Z"
+  },
+  "env": {
+    "TAVILY_API_KEY": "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"
+  },
+  "wizard": {
+    "lastRunAt": "2026-06-12T15:42:40.441Z",
+    "lastRunVersion": "2026.6.5",
+    "lastRunCommand": "doctor",
+    "lastRunMode": "local"
+  },
+  "update": {
+    "auto": {
+      "betaCheckIntervalHours": 12
+    }
+  },
+  "models": {
+    "providers": {
+      "volcengine-agent-plan": {
+        "baseUrl": "https://ark.cn-beijing.volces.com/api/plan/v3",
+        "apiKey": "ark-f817ced9-17e1-4f30-a37f-346cc0a0a20e-98f62",
+        "api": "openai-completions",
+        "models": [
+          {
+            "id": "ark-code-latest",
+            "name": "ark-code-latest",
+            "contextWindow": 256000,
+            "maxTokens": 32000,
+            "input": [
+              "text",
+              "image"
+            ],
+            "reasoning": true
+          },
+          {
+            "id": "glm-5.2",
+            "name": "glm-5.2",
+            "contextWindow": 1024000,
+            "maxTokens": 65536,
+            "input": [
+              "text"
+            ]
+          },
+          {
+            "id": "glm-latest",
+            "name": "glm-latest",
+            "contextWindow": 1024000,
+            "maxTokens": 65536,
+            "input": [
+              "text"
+            ]
+          },
+          {
+            "id": "deepseek-v4-flash",
+            "name": "deepseek-v4-flash",
+            "contextWindow": 1024000,
+            "maxTokens": 65536,
+            "input": [
+              "text"
+            ],
+            "reasoning": true
+          },
+          {
+            "id": "deepseek-v4-pro",
+            "name": "deepseek-v4-pro",
+            "contextWindow": 1024000,
+            "maxTokens": 65536,
+            "input": [
+              "text"
+            ],
+            "reasoning": true
+          },
+          {
+            "id": "doubao-seed-2.0-code",
+            "name": "doubao-seed-2.0-code",
+            "contextWindow": 256000,
+            "maxTokens": 65536,
+            "input": [
+              "text",
+              "image"
+            ],
+            "reasoning": true
+          },
+          {
+            "id": "doubao-seed-2.0-pro",
+            "name": "doubao-seed-2.0-pro",
+            "contextWindow": 256000,
+            "maxTokens": 65536,
+            "input": [
+              "text",
+              "image"
+            ],
+            "reasoning": true
+          },
+          {
+            "id": "doubao-seed-2.0-lite",
+            "name": "doubao-seed-2.0-lite",
+            "contextWindow": 256000,
+            "maxTokens": 65536,
+            "input": [
+              "text",
+              "image"
+            ],
+            "reasoning": true
+          },
+          {
+            "id": "doubao-seed-2.0-mini",
+            "name": "doubao-seed-2.0-mini",
+            "contextWindow": 256000,
+            "maxTokens": 65536,
+            "input": [
+              "text",
+              "image"
+            ],
+            "reasoning": true
+          },
+          {
+            "id": "minimax-m2.7",
+            "name": "minimax-m2.7",
+            "contextWindow": 200000,
+            "maxTokens": 65536,
+            "input": [
+              "text"
+            ],
+            "reasoning": true
+          },
+          {
+            "id": "minimax-m3",
+            "name": "minimax-m3",
+            "contextWindow": 512000,
+            "maxTokens": 65536,
+            "input": [
+              "text",
+              "image"
+            ],
+            "reasoning": true
+          },
+          {
+            "id": "kimi-k2.6",
+            "name": "kimi-k2.6",
+            "contextWindow": 256000,
+            "maxTokens": 32000,
+            "input": [
+              "text",
+              "image"
+            ],
+            "reasoning": true
+          }
+        ]
+      },
+      "ollama": {
+        "baseUrl": "http://host.docker.internal:11434/v1",
+        "apiKey": "ollama",
+        "api": "openai-completions",
+        "models": [
+          {
+            "id": "bge-m3",
+            "name": "bge-m3",
+            "api": "openai-completions",
+            "input": [
+              "text"
+            ],
+            "cost": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "contextWindow": 8192,
+            "maxTokens": 1
+          }
+        ]
+      }
+    }
+  },
+  "agents": {
+    "defaults": {
+      "model": {
+        "primary": "volcengine-agent-plan/ark-code-latest"
+      },
+      "imageModel": {
+        "fallbacks": [
+          "volcengine-agent-plan/doubao-seed-2.0-pro"
+        ],
+        "primary": "volcengine-agent-plan/doubao-seed-2.0-lite"
+      },
+      "pdfModel": {
+        "fallbacks": [
+          "volcengine-agent-plan/doubao-seed-2.0-pro"
+        ],
+        "primary": "volcengine-agent-plan/doubao-seed-2.0-lite"
+      },
+      "models": {
+        "volcengine-agent-plan/ark-code-latest": {},
+        "volcengine-agent-plan/doubao-seed-2.0-code": {},
+        "volcengine-agent-plan/doubao-seed-2.0-pro": {},
+        "volcengine-agent-plan/doubao-seed-2.0-lite": {},
+        "volcengine-agent-plan/doubao-seed-2.0-mini": {},
+        "volcengine-agent-plan/glm-5.2": {},
+        "volcengine-agent-plan/glm-latest": {},
+        "volcengine-agent-plan/minimax-m2.7": {},
+        "volcengine-agent-plan/minimax-m3": {},
+        "volcengine-agent-plan/kimi-k2.6": {},
+        "volcengine-agent-plan/deepseek-v4-flash": {},
+        "volcengine-agent-plan/deepseek-v4-pro": {}
+      },
+      "workspace": "/home/node/.openclaw/workspace",
+      "timeFormat": "24",
+      "compaction": {
+        "enabled": true,
+        "reserveTokens": 153600,
+        "keepRecentTokens": 30000,
+        "midTurnPrecheck": {
+          "enabled": true
+        },
+        "notifyUser": true,
+        "truncateAfterCompaction": true
+      },
+      "maxConcurrent": 5,
+      "subagents": {
+        "maxConcurrent": 4
+      },
+      "memorySearch": {
+        "provider": "ollama",
+        "model": "bge-m3",
+        "remote": {
+          "baseUrl": "http://host.docker.internal:11434/v1",
+          "apiKey": "ollama"
+        },
+        "query": {
+          "hybrid": {
+            "enabled": true,
+            "vectorWeight": 0.7,
+            "textWeight": 0.3,
+            "mmr": {
+              "enabled": true
+            },
+            "temporalDecay": {
+              "enabled": true,
+              "halfLifeDays": 30
+            }
+          }
+        }
+      }
+    },
+    "list": [
+      {
+        "default": true,
+        "id": "faq-analysis-v2",
+        "name": "faq-analysis-v2",
+        "model": "volcengine-agent-plan/minimax-m3",
+        "thinkingDefault": "medium",
+        "workspace": "/app/data/tasks",
+        "agentDir": "/home/node/.openclaw/agents/faq-analysis-v2/agent",
+        "tools": {
+          "alsoAllow": [
+            "*"
+          ]
+        }
+      }
+    ]
+  },
+  "tools": {
+    "profile": "full",
+    "sessions": {
+      "visibility": "all"
+    },
+    "exec": {
+      "host": "gateway",
+      "security": "full",
+      "ask": "off"
+    }
+  },
+  "bindings": [],
+  "messages": {
+    "ackReactionScope": "group-mentions",
+    "groupChat": {
+      "visibleReplies": "automatic"
+    }
+  },
+  "commands": {
+    "native": "auto",
+    "nativeSkills": "auto",
+    "restart": true,
+    "ownerDisplay": "raw"
+  },
+  "gateway": {
+    "port": 18789,
+    "mode": "local",
+    "bind": "loopback",
+    "auth": {
+      "mode": "token",
+      "token": "b9ed8b5f915e9fb2bb9239ef721f40a140ef98bbba048e6d4cae0a0d92dce6cd"
+    },
+    "tailscale": {
+      "mode": "off",
+      "resetOnExit": false
+    },
+    "controlUi": {
+      "allowedOrigins": [
+        "http://127.0.0.1:38789",
+        "http://localhost:38789",
+        "http://127.0.0.1:18789"
+      ]
+    }
+  },
+  "memory": {
+    "backend": "builtin"
+  },
+  "session": {
+    "dmScope": "per-account-channel-peer"
+  },
+  "plugins": {
+    "allow": [
+      "memory-core",
+      "ollama",
+      "openviking",
+      "volcengine"
+    ],
+    "slots": {
+      "memory": "memory-core",
+      "contextEngine": "openviking"
+    },
+    "entries": {
+      "memory-core": {
+        "enabled": true,
+        "subagent": {
+          "allowModelOverride": true,
+          "allowedModels": [
+            "volcengine-agent-plan/doubao-seed-2.0-lite"
+          ]
+        },
+        "config": {
+          "dreaming": {
+            "enabled": true,
+            "frequency": "0 3 * * *",
+            "model": "volcengine-agent-plan/doubao-seed-2.0-lite"
+          }
+        }
+      },
+      "volcengine": {
+        "enabled": true
+      },
+      "ollama": {
+        "enabled": true
+      },
+      "openviking": {
+        "enabled": true,
+        "config": {
+          "mode": "remote",
+          "baseUrl": "http://openviking:1933",
+          "apiKey": "ZmFxLXYyLXNwYWNl.ZmFxLXYyLWFkbWlu.OTcyNGY2YmNkMWVkMTZjNjFlMmJkOWQ3NDJjYTk2MjkyOGVlY2UwOTdjNmI3NzVjZGJlYjQ5OTFmZGRhNWU0MA",
+          "agent_prefix": "faq-v2-agent",
+          "autoRecall": false
+        }
+      }
+    },
+    "bundledDiscovery": "compat"
+  },
+  "skills": {
+    "entries": {
+      "1password": {
+        "enabled": false
+      },
+      "apple-notes": {
+        "enabled": false
+      },
+      "apple-reminders": {
+        "enabled": false
+      },
+      "bear-notes": {
+        "enabled": false
+      },
+      "blogwatcher": {
+        "enabled": false
+      },
+      "blucli": {
+        "enabled": false
+      },
+      "camsnap": {
+        "enabled": false
+      },
+      "clawhub": {
+        "enabled": false
+      },
+      "coding-agent": {
+        "enabled": false
+      },
+      "discord": {
+        "enabled": false
+      },
+      "eightctl": {
+        "enabled": false
+      },
+      "gemini": {
+        "enabled": false
+      },
+      "gh-issues": {
+        "enabled": false
+      },
+      "gifgrep": {
+        "enabled": false
+      },
+      "github": {
+        "enabled": false
+      },
+      "gog": {
+        "enabled": false
+      },
+      "goplaces": {
+        "enabled": false
+      },
+      "himalaya": {
+        "enabled": false
+      },
+      "imsg": {
+        "enabled": false
+      },
+      "mcporter": {
+        "enabled": false
+      },
+      "model-usage": {
+        "enabled": false
+      },
+      "nano-pdf": {
+        "enabled": false
+      },
+      "obsidian": {
+        "enabled": false
+      },
+      "openai-whisper": {
+        "enabled": false
+      },
+      "openai-whisper-api": {
+        "enabled": false
+      },
+      "openhue": {
+        "enabled": false
+      },
+      "oracle": {
+        "enabled": false
+      },
+      "ordercli": {
+        "enabled": false
+      },
+      "peekaboo": {
+        "enabled": false
+      },
+      "python-debugpy": {
+        "enabled": false
+      },
+      "sag": {
+        "enabled": false
+      },
+      "session-logs": {
+        "enabled": false
+      },
+      "sherpa-onnx-tts": {
+        "enabled": false
+      },
+      "slack": {
+        "enabled": false
+      },
+      "songsee": {
+        "enabled": false
+      },
+      "sonoscli": {
+        "enabled": false
+      },
+      "spotify-player": {
+        "enabled": false
+      },
+      "summarize": {
+        "enabled": false
+      },
+      "things-mac": {
+        "enabled": false
+      },
+      "tmux": {
+        "enabled": false
+      },
+      "trello": {
+        "enabled": false
+      },
+      "video-frames": {
+        "enabled": false
+      },
+      "voice-call": {
+        "enabled": false
+      },
+      "wacli": {
+        "enabled": false
+      },
+      "xurl": {
+        "enabled": false
+      }
+    }
+  }
+}
