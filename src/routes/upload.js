@@ -107,12 +107,7 @@ router.post('/', upload.fields([
     const originalName = Buffer.from(originalFile.originalname, 'latin1').toString('utf8');
     const faqName = Buffer.from(faqFile.originalname, 'latin1').toString('utf8');
 
-    // 创建任务
-    const taskId = fileManager.generateTaskId();
-    const meta = fileManager.createTask(taskId, originalName, faqName);
-    const taskDir = fileManager.getTaskDir(taskId);
-
-    // 文件内容验证（Magic Bytes 检查）：确保上传的是文本文件
+    // 文件内容验证（Magic Bytes 检查）：确保上传的是文本文件（先验证再创建任务）
     if (!isTextFile(originalFile.path)) {
       fs.unlinkSync(originalFile.path);
       fs.unlinkSync(faqFile.path);
@@ -124,9 +119,20 @@ router.post('/', upload.fields([
       return res.status(400).json({ success: false, error: 'FAQ文档不是有效的文本文件' });
     }
 
-    // 移动文件到任务目录
-    fs.renameSync(originalFile.path, path.join(taskDir, 'original.md'));
-    fs.renameSync(faqFile.path, path.join(taskDir, 'faq.md'));
+    // 验证通过后创建任务
+    const taskId = fileManager.generateTaskId();
+    const meta = fileManager.createTask(taskId, originalName, faqName);
+    const taskDir = fileManager.getTaskDir(taskId);
+
+    // 移动文件到任务目录（失败时回滚任务）
+    try {
+      fs.renameSync(originalFile.path, path.join(taskDir, 'original.md'));
+      fs.renameSync(faqFile.path, path.join(taskDir, 'faq.md'));
+    } catch (moveErr) {
+      log.error('File move failed, rolling back task:', moveErr);
+      fileManager.deleteTask(taskId);
+      throw moveErr;
+    }
 
     // 检测图片引用
     let imageRefs = null;
@@ -162,6 +168,10 @@ router.post('/', upload.fields([
     res.json({ success: true, task: meta, imageRefs });
   } catch (err) {
     log.error('Upload error:', err);
+    // 回滚已创建的任务（如果 taskId 已生成）
+    if (typeof taskId !== 'undefined' && taskId) {
+      try { fileManager.deleteTask(taskId); } catch (e) { log.error('Rollback failed:', e.message); }
+    }
     const message = err.message && err.message.includes('File type not allowed') 
       ? err.message 
       : 'Upload failed';
