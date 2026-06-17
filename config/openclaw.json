@@ -210,7 +210,6 @@
       "workspace": "/home/node/.openclaw/workspace",
       "timeFormat": "24",
       "compaction": {
-        "enabled": true,
         "model": "volcengine-agent-plan/doubao-seed-2.0-lite",
         "reserveTokens": 153600,
         "keepRecentTokens": 30000,
