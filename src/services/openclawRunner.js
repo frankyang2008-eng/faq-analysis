@@ -568,7 +568,8 @@ async function _executeCli({ cmd, args, taskId, agentId, sessionKey, state }) {
       await fileManager.updateMeta(taskId, {
         failReason,
         failCategory,
-        cliExitCode: exitCode
+        cliExitCode: exitCode,
+        cliStderr: (execErr.stderr || '').slice(0, 2000)
       });
     } catch (metaErr) {
       log.warn(`${LOG_PREFIX} 任务 ${taskId}: updateMeta 失败（不影响资源清理）: ${metaErr.message}`);
