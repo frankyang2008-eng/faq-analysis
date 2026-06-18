@@ -477,6 +477,14 @@ class FileManager {
 
     for (const ref of uniqueRefs) {
       const fullPath = path.join(taskDir, ref);
+      // 路径遍历防护：确保解析后的路径仍在 taskDir 内，防止 ../../etc/passwd 探测
+      const resolvedPath = path.resolve(fullPath);
+      const resolvedTaskDir = path.resolve(taskDir);
+      if (!resolvedPath.startsWith(resolvedTaskDir + path.sep) && resolvedPath !== resolvedTaskDir) {
+        // 路径逃逸出 taskDir，视为缺失，不进行文件探测
+        missing.push(ref);
+        continue;
+      }
       if (fs.existsSync(fullPath)) {
         found.push(ref);
       } else {

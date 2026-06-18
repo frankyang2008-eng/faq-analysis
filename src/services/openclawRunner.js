@@ -563,11 +563,16 @@ async function _executeCli({ cmd, args, taskId, agentId, sessionKey, state }) {
       failCategory = 'cli-error';
     }
     log.warn(`${LOG_PREFIX} 任务 ${taskId}: ${failReason}（保持 analyzing，等待用户决策）`);
-    await fileManager.updateMeta(taskId, {
-      failReason,
-      failCategory,
-      cliExitCode: exitCode
-    });
+    // updateMeta 可能因磁盘满/权限等抛异常，不应阻塞后续资源清理和槽位释放
+    try {
+      await fileManager.updateMeta(taskId, {
+        failReason,
+        failCategory,
+        cliExitCode: exitCode
+      });
+    } catch (metaErr) {
+      log.warn(`${LOG_PREFIX} 任务 ${taskId}: updateMeta 失败（不影响资源清理）: ${metaErr.message}`);
+    }
     cleanupWatcher(state.watcherHandle, state.watcherStartPoll);
     queueManager.fail(taskId);
     return null;
@@ -592,11 +597,15 @@ async function _handleCliResult(stdout, taskId, state) {
     const reason = 'CLI 输出 JSON 解析失败（OpenClaw 异常退出或返回非 JSON 内容），由用户决定是否放弃';
     log.warn(`${LOG_PREFIX} ${reason}，任务 ${taskId}: ${parseErr.message}`);
     log.warn(`${LOG_PREFIX} stdout 前500字符: ${(stdout || '').slice(0, 500)}`);
-    await fileManager.updateMeta(taskId, {
-      failReason: reason,
-      failCategory: 'cli-parse-error',
-      cliRawStdout: (stdout || '').slice(0, 2000)
-    });
+    try {
+      await fileManager.updateMeta(taskId, {
+        failReason: reason,
+        failCategory: 'cli-parse-error',
+        cliRawStdout: (stdout || '').slice(0, 2000)
+      });
+    } catch (metaErr) {
+      log.warn(`${LOG_PREFIX} 任务 ${taskId}: updateMeta 失败（不影响资源清理）: ${metaErr.message}`);
+    }
     cleanupWatcher(state.watcherHandle, state.watcherStartPoll);
     queueManager.fail(taskId);
     return null;
@@ -609,11 +618,15 @@ async function _handleCliResult(stdout, taskId, state) {
     const failReason = json.error
       ? `Agent 返回错误: ${String(json.error).slice(0, 300)}（由用户决定是否放弃）`
       : `Agent 返回异常状态: ${JSON.stringify(json.status)}（由用户决定是否放弃）`;
-    await fileManager.updateMeta(taskId, {
-      failReason,
-      failCategory: 'agent-error-status',
-      agentReturnStatus: json.status
-    });
+    try {
+      await fileManager.updateMeta(taskId, {
+        failReason,
+        failCategory: 'agent-error-status',
+        agentReturnStatus: json.status
+      });
+    } catch (metaErr) {
+      log.warn(`${LOG_PREFIX} 任务 ${taskId}: updateMeta 失败（不影响资源清理）: ${metaErr.message}`);
+    }
     cleanupWatcher(state.watcherHandle, state.watcherStartPoll);
     queueManager.fail(taskId);
     return null;

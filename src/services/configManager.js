@@ -93,11 +93,27 @@ function backupConfig() {
 }
 
 /**
- * 读取完整配置对象
+ * 读取完整配置对象（带 mtime 缓存，避免频繁磁盘 I/O）
+ * 缓存策略：记录文件 mtime，仅当文件变更时重新读取解析
  */
+let _configCache = null;
+let _configMtime = 0;
+
 function getConfig() {
+  const stat = fs.statSync(CONFIG_FILE);
+  if (_configCache && stat.mtimeMs === _configMtime) {
+    return _configCache;
+  }
   const raw = fs.readFileSync(CONFIG_FILE, 'utf-8');
-  return JSON.parse(raw);
+  _configCache = JSON.parse(raw);
+  _configMtime = stat.mtimeMs;
+  return _configCache;
+}
+
+/** 配置写入后使缓存失效，下次 getConfig 重新读取 */
+function _invalidateConfigCache() {
+  _configCache = null;
+  _configMtime = 0;
 }
 
 /**
@@ -123,6 +139,8 @@ async function _saveConfig(configObj) {
   try {
     backupConfig();
     fs.writeFileSync(CONFIG_FILE, JSON.stringify(configObj, null, 2) + '\n', 'utf-8');
+    // 写入成功后使缓存失效，下次 getConfig 重新读取
+    _invalidateConfigCache();
   } finally {
     await releaseLock();
   }

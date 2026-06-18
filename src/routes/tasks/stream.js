@@ -3,6 +3,7 @@
 const express = require('express');
 const path = require('path');
 const fs = require('fs');
+const readline = require('readline');
 const fileManager = require('../../services/fileManager');
 const { validateTaskId } = require('../../middleware/validate');
 const trajectoryWatcher = require('../../services/trajectoryWatcher');
@@ -106,10 +107,11 @@ router.get('/:taskId/trajectory', validateTaskId, async (req, res) => {
     const full = req.query && req.query.full === '1';
     const limit = parseInt(req.query && req.query.limit) || (full ? Infinity : 500);
 
-    const text = fs.readFileSync(trajectoryPath, 'utf8');
-    const lines = text.split('\n');
+    // 逐行读取 trajectory 文件，避免大文件全量加载到内存
     const events = [];
-    for (const line of lines) {
+    const fileStream = fs.createReadStream(trajectoryPath, { encoding: 'utf8' });
+    const rl = readline.createInterface({ input: fileStream, crlfDelay: Infinity });
+    for await (const line of rl) {
       if (!line || !line.trim()) continue;
       try {
         events.push(JSON.parse(line));

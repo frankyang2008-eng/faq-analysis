@@ -11,11 +11,15 @@ const log = require('../../utils/logger').createLogger('tasks:crud');
 const router = express.Router();
 
 async function getScoreSummary(taskId) {
+  const scorePath = path.join(fileManager.getTaskDir(taskId), 'output', 'score-summary.json');
   try {
-    const outputDir = path.join(fileManager.getTaskDir(taskId), 'output');
-    const content = await fs.readFile(path.join(outputDir, 'score-summary.json'), 'utf-8');
+    const content = await fs.readFile(scorePath, 'utf-8');
     return JSON.parse(content);
-  } catch {
+  } catch (err) {
+    // 文件不存在是正常情况（任务未完成），仅对解析失败等其他异常记录日志
+    if (err.code !== 'ENOENT') {
+      log.warn(`getScoreSummary: 读取 ${taskId} 的 score-summary.json 失败: ${err.message}`);
+    }
     return null;
   }
 }

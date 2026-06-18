@@ -313,14 +313,30 @@ function _fileContains(filePath, needle) {
  * @returns {string|null} 找到的文件路径，未找到返回 null
  */
 function findTrajectoryBySessionKey(baseDir, sessionKey) {
+  return _findTrajectoryRecursive(baseDir, sessionKey, new Set());
+}
+
+/**
+ * findTrajectoryBySessionKey 的递归实现，通过 visited Set 检测符号链接循环
+ * @param {string} baseDir - trajectory 根目录
+ * @param {string} sessionKey - 会话标识
+ * @param {Set<string>} visited - 已访问的真实路径集合，防止符号链接循环导致栈溢出
+ * @returns {string|null} 找到的文件路径，未找到返回 null
+ */
+function _findTrajectoryRecursive(baseDir, sessionKey, visited) {
   if (!baseDir || !sessionKey) return null;
   try {
     if (!fs.existsSync(baseDir)) return null;
+    // 解析真实路径，检测符号链接循环
+    const realBase = fs.realpathSync(baseDir);
+    if (visited.has(realBase)) return null; // 已访问过，跳过避免循环
+    visited.add(realBase);
+
     const entries = fs.readdirSync(baseDir, { withFileTypes: true });
     for (const entry of entries) {
       const full = path.join(baseDir, entry.name);
       if (entry.isDirectory()) {
-        const nested = findTrajectoryBySessionKey(full, sessionKey);
+        const nested = _findTrajectoryRecursive(full, sessionKey, visited);
         if (nested) return nested;
       } else if (entry.isFile() && entry.name.endsWith('.jsonl')) {
         if (_fileContains(full, sessionKey)) return full;

@@ -18,8 +18,8 @@ function validateAgentInput(agent) {
   }
   if (agent.timeout !== undefined) {
     const t = Number(agent.timeout);
-    if (!Number.isInteger(t) || t < 30 || t > 3600) {
-      throw new Error('Timeout must be 30-3600 seconds');
+    if (!Number.isInteger(t) || t < 60 || t > 1800) {
+      throw new Error('Timeout must be 60-1800 seconds');
     }
   }
   const errors = configManager.validateAgentConfig(agent);

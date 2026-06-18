@@ -3,6 +3,7 @@ const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
 const { execSync } = require('child_process');
+const { execFile } = require('child_process');
 const log = require('../utils/logger').createLogger('upload');
 const fileManager = require('../services/fileManager');
 const config = require('../utils/config');
@@ -15,36 +16,50 @@ const PROTECTED_FILES = ['original.md', 'faq.md', 'meta.json'];
 
 /**
  * 检查文件是否为文本文件（非二进制）
+ * 仅读取文件前 8KB 判断是否含 null byte，避免大文件全量读入内存
  * @param {string} filePath
  * @returns {boolean}
  */
 function isTextFile(filePath) {
-  const buffer = fs.readFileSync(filePath, { encoding: null });
-  const sample = buffer.slice(0, Math.min(8192, buffer.length));
-
-  // 检查是否包含 null bytes（二进制文件的特征）
-  for (let i = 0; i < sample.length; i++) {
-    if (sample[i] === 0) return false;
+  const SAMPLE_SIZE = 8192;
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    const buffer = Buffer.alloc(SAMPLE_SIZE);
+    const bytesRead = fs.readSync(fd, buffer, 0, SAMPLE_SIZE, 0);
+    // 检查是否包含 null bytes（二进制文件的特征）
+    for (let i = 0; i < bytesRead; i++) {
+      if (buffer[i] === 0) return false;
+    }
+    return true;
+  } finally {
+    fs.closeSync(fd);
   }
-  return true;
 }
 
 /**
- * 磁盘空间预检查
+ * 磁盘空间预检查（异步，不阻塞事件循环）
  * @param {number} minMB - 最小可用空间（MB）
- * @returns {boolean}
+ * @returns {Promise<boolean>}
  */
 function checkDiskSpace(minMB = 500) {
-  try {
-    // Linux/Mac: df 命令获取可用空间
-    const output = execSync('df -m / | tail -1').toString();
-    const parts = output.trim().split(/\s+/);
-    const availableMB = parseInt(parts[3]);
-    return availableMB >= minMB;
-  } catch (e) {
-    log.error('Disk space check failed:', e.message);
-    return true; // 检查失败不阻断
-  }
+  return new Promise((resolve) => {
+    // Linux/Mac: df 命令获取可用空间，用 execFile 异步执行避免阻塞事件循环
+    execFile('df', ['-m', '/'], (err, stdout) => {
+      if (err) {
+        log.error('Disk space check failed:', err.message);
+        return resolve(true); // 检查失败不阻断
+      }
+      try {
+        const lines = stdout.trim().split('\n');
+        const parts = lines[lines.length - 1].trim().split(/\s+/);
+        const availableMB = parseInt(parts[3]);
+        resolve(availableMB >= minMB);
+      } catch (e) {
+        log.error('Disk space parse failed:', e.message);
+        resolve(true); // 解析失败不阻断
+      }
+    });
+  });
 }
 
 // 配置 multer 存储
@@ -89,12 +104,12 @@ const upload = multer({
 router.post('/', upload.fields([
   { name: 'original', maxCount: 1 },
   { name: 'faq', maxCount: 1 }
-]), (req, res) => {
+]), async (req, res) => {
   // 预声明到 try 块外，确保 catch 块能访问到 taskId 执行回滚
   let taskId = null;
   try {
-    // 磁盘空间预检查
-    if (!checkDiskSpace(500)) {
+    // 磁盘空间预检查（异步，不阻塞事件循环）
+    if (!await checkDiskSpace(500)) {
       return res.status(507).json({ success: false, error: '服务器磁盘空间不足，请联系管理员' });
     }
 
@@ -236,6 +251,14 @@ router.post('/:taskId/images', validateTaskId, upload.array('images', 100), asyn
     res.json({ success: true, imageCount: totalImages });
   } catch (err) {
     log.error('Image upload error:', err);
+    // 清理 multer 临时文件：异常发生时 req.files 中的文件可能未被 rename/unlink，残留在 _tmp 目录
+    if (req.files && req.files.length > 0) {
+      for (const file of req.files) {
+        try {
+          if (fs.existsSync(file.path)) fs.unlinkSync(file.path);
+        } catch (_) { /* 临时文件清理失败不阻塞错误响应 */ }
+      }
+    }
     res.status(500).json({ error: '图片上传失败: ' + err.message });
   }
 });

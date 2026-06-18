@@ -1,5 +1,6 @@
 const express = require('express');
 const path = require('path');
+const crypto = require('crypto');
 const cors = require('cors');
 const config = require('./utils/config');
 const { apiKeyAuth } = require('./middleware/auth');
@@ -20,6 +21,16 @@ try {
 // Middleware
 app.use(cors());
 app.use(express.json({ limit: '10mb' }));
+
+// 安全 HTTP 头：防止 MIME 嗅探、点击劫持、XSS 等
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('X-XSS-Protection', '1; mode=block');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  next();
+});
+
 app.use(express.static(path.join(__dirname, '../public')));
 
 // 细粒度速率限制
@@ -101,8 +112,13 @@ app.post('/api/auth/verify', (req, res) => {
     return res.json({ valid: true });
   }
   const providedKey = req.headers['x-api-key'] || req.body.apiKey;
-  if (providedKey === apiKey) {
-    return res.json({ valid: true });
+  // 使用常量时间比较防止时序攻击；长度不等时直接拒绝（timingSafeEqual 要求等长 Buffer）
+  if (providedKey && typeof providedKey === 'string' && providedKey.length === apiKey.length) {
+    const a = Buffer.from(providedKey);
+    const b = Buffer.from(apiKey);
+    if (crypto.timingSafeEqual(a, b)) {
+      return res.json({ valid: true });
+    }
   }
   return res.status(401).json({ valid: false, error: 'Invalid API key' });
 });
@@ -158,6 +174,8 @@ async function restoreQueue() {
     const tasks = await fileManager.listTasks();
     const queuedTasks = [];
     const analyzingTasks = [];
+    // 记录产物不完整的任务，供延迟复查（方案A）
+    const incompleteTasks = [];
 
     for (const task of tasks) {
       if (task.status === 'queued') {
@@ -190,6 +208,8 @@ async function restoreQueue() {
             agentId: task.agentId,
             startedAt: task.triggeredAt || task.createdAt
           });
+          // 记录待延迟复查的任务（OpenClaw Gateway 续跑可能稍后补齐产物）
+          incompleteTasks.push(task.id);
         }
       }
     }
@@ -202,9 +222,75 @@ async function restoreQueue() {
       log.info(`[Server] 队列恢复: ${analyzingTasks.length} 运行中, ${queuedTasks.length} 排队中`);
       queueManager.tryDispatch();
     }
+
+    // 方案A：延迟复查产物不完整的任务
+    // OpenClaw Gateway 重启后会续跑未完成的 agent 会话，可能在 60-120 秒内补齐产物
+    // 延迟 90 秒后复查，产物齐全则自动标 completed 并释放槽位
+    if (incompleteTasks.length > 0) {
+      log.info(`[Server] 延迟复查: ${incompleteTasks.length} 个产物不完整任务将在 90 秒后复查`);
+      setTimeout(async () => {
+        for (const taskId of incompleteTasks) {
+          try {
+            const recheck = await fileManager.checkOutput(taskId);
+            if (recheck.complete) {
+              const meta = await fileManager.getMeta(taskId);
+              if (meta && meta.status === 'analyzing') {
+                await fileManager.updateMeta(taskId, {
+                  status: 'completed',
+                  completedAt: new Date().toISOString(),
+                  failReason: null,
+                  failCategory: null
+                });
+                queueManager.fail(taskId); // 释放并发槽位
+                log.info(`[Server] 延迟复查: 任务 ${taskId} 产物已补齐，标记为 completed`);
+              }
+            }
+          } catch (e) {
+            log.warn(`[Server] 延迟复查: 任务 ${taskId} 复查失败（已忽略）: ${e.message}`);
+          }
+        }
+      }, 90 * 1000);
+    }
   } catch (err) {
     log.error('[Server] 队列恢复失败:', err.message);
   }
+}
+
+// 方案B：定期扫描 analyzing 任务，产物齐全的自动标 completed
+// 解决 OpenClaw Gateway 续跑 / 网络延迟等场景下产物延迟落盘的问题
+const ANALYZING_SCAN_INTERVAL_MS = 5 * 60 * 1000; // 每 5 分钟扫描一次
+let _analyzingScanTimer = null;
+
+function startAnalyzingScan() {
+  if (_analyzingScanTimer) return;
+  _analyzingScanTimer = setInterval(async () => {
+    try {
+      const tasks = await fileManager.listTasks();
+      const analyzingTasks = tasks.filter(t => t.status === 'analyzing');
+      if (analyzingTasks.length === 0) return;
+
+      for (const task of analyzingTasks) {
+        try {
+          const output = await fileManager.checkOutput(task.id);
+          if (output.complete) {
+            await fileManager.updateMeta(task.id, {
+              status: 'completed',
+              completedAt: new Date().toISOString(),
+              failReason: null,
+              failCategory: null
+            });
+            queueManager.fail(task.id); // 释放并发槽位
+            log.info(`[Server] 定期扫描: 任务 ${task.id} 产物已齐全，标记为 completed`);
+          }
+        } catch (e) {
+          // 单个任务检查失败不阻塞其他任务
+        }
+      }
+    } catch (e) {
+      log.warn(`[Server] 定期扫描 analyzing 任务失败（已忽略）: ${e.message}`);
+    }
+  }, ANALYZING_SCAN_INTERVAL_MS);
+  log.info(`[Server] 定期扫描已启动: 每 ${ANALYZING_SCAN_INTERVAL_MS / 1000}s 检查 analyzing 任务的产物完整性`);
 }
 
 // Start server
@@ -219,6 +305,8 @@ if (require.main === module) {
     }
     // await 确保队列恢复完成后才接受业务请求，避免启动期竞态
     await restoreQueue();
+    // 启动定期扫描：检测 analyzing 任务的产物是否已齐全（OpenClaw 续跑等场景）
+    startAnalyzingScan();
   });
 }
 
