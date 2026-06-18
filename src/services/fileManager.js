@@ -8,6 +8,8 @@ const log = require('../utils/logger').createLogger('fileManager');
 class FileManager {
   constructor() {
     this.dataDir = config.dataDir;
+    // per-task 的 meta 写入串行化链，key=taskId, value=Promise
+    this._metaWriteChain = new Map();
     this._ensureDir(this.dataDir);
   }
 
@@ -26,7 +28,7 @@ class FileManager {
       .filter(d => d.startsWith(`task-${date}-`));
     let maxSeq = 0;
     for (const dir of existing) {
-      const m = dir.match(/^task-\d{8}-(\d{3})$/);
+      const m = dir.match(/^task-\d{8}-(\d{3,})$/);
       if (m) {
         const n = parseInt(m[1], 10);
         if (n > maxSeq) maxSeq = n;
@@ -40,7 +42,7 @@ class FileManager {
         const datePrefix = `task-${date}-`;
         for (const id of history.usedIds || []) {
           if (id.startsWith(datePrefix)) {
-            const m = id.match(/^task-\d{8}-(\d{3})$/);
+            const m = id.match(/^task-\d{8}-(\d{3,})$/);
             if (m) {
               const n = parseInt(m[1], 10);
               if (n > maxSeq) maxSeq = n;
@@ -110,11 +112,25 @@ class FileManager {
   }
 
   async updateMeta(taskId, updates) {
-    const meta = await this.getMeta(taskId);
-    if (!meta) return null;
-    Object.assign(meta, updates);
-    this._writeMeta(taskId, meta);
-    return meta;
+    // 串行化同一 task 的 meta 写入，避免并发读-改-写竞态（TOCTOU）
+    // 每个 task 维护一个 Promise 链，后续更新 await 前一个完成后再执行
+    const prev = this._metaWriteChain.get(taskId) || Promise.resolve();
+    const next = prev.then(async () => {
+      const meta = await this.getMeta(taskId);
+      if (!meta) return null;
+      Object.assign(meta, updates);
+      this._writeMeta(taskId, meta);
+      return meta;
+    }).catch(async (err) => {
+      // 前一个链出错不应阻塞当前更新，独立重试
+      const meta = await this.getMeta(taskId);
+      if (!meta) return null;
+      Object.assign(meta, updates);
+      this._writeMeta(taskId, meta);
+      return meta;
+    });
+    this._metaWriteChain.set(taskId, next);
+    return next;
   }
 
   async listTasks() {
@@ -138,88 +154,20 @@ class FileManager {
   }
 
   _isValidTaskId(taskId) {
-    return /^task-\d{8}-\d{3}$/.test(taskId);
-  }
-
-  extractZip(zipPath, destDir, maxSizeMB = 200, maxFiles = 500) {
-    const zip = new AdmZip(zipPath);
-    const entries = zip.getEntries();
-    const MAX_SIZE = maxSizeMB * 1024 * 1024;
-    const MAX_SINGLE_FILE = 50 * 1024 * 1024; // 50MB per file
-    const MAX_COMPRESSION_RATIO = 50;
-
-    // 预检查：总大小和文件数
-    let totalSize = 0;
-    let totalCompressedSize = 0;
-    let fileCount = 0;
-
-    for (const entry of entries) {
-      if (entry.isDirectory) continue;
-
-      // 检查 ZIP 内路径遍历
-      const entryPath = path.normalize(entry.entryName);
-      if (entryPath.startsWith('..') || path.isAbsolute(entryPath)) {
-        fs.unlinkSync(zipPath);
-        throw new Error('ZIP contains invalid path: ' + entry.entryName);
-      }
-
-      totalSize += entry.header.size;
-      totalCompressedSize += entry.header.compressedSize || entry.header.size;
-      fileCount++;
-
-      if (totalSize > MAX_SIZE) {
-        fs.unlinkSync(zipPath);
-        throw new Error(`ZIP extraction exceeds size limit (${maxSizeMB}MB)`);
-      }
-
-      if (fileCount > maxFiles) {
-        fs.unlinkSync(zipPath);
-        throw new Error(`ZIP contains too many files (max: ${maxFiles})`);
-      }
-    }
-
-    // 压缩比检查
-    if (totalCompressedSize > 0 && (totalSize / totalCompressedSize) > MAX_COMPRESSION_RATIO) {
-      fs.unlinkSync(zipPath);
-      throw new Error('ZIP compression ratio too high (potential zip bomb)');
-    }
-
-    // 安全解压（逐文件解压以检查单文件大小）
-    for (const entry of entries) {
-      if (entry.isDirectory) continue;
-
-      // 跳过超大单文件
-      if (entry.header.size > MAX_SINGLE_FILE) {
-        log.warn(`[ZIP] Skipping oversized file: ${entry.entryName} (${(entry.header.size / 1024 / 1024).toFixed(1)}MB > 50MB)`);
-        continue;
-      }
-
-      const targetPath = path.join(destDir, entry.entryName);
-      const targetDir = path.dirname(targetPath);
-      if (!fs.existsSync(targetDir)) {
-        fs.mkdirSync(targetDir, { recursive: true });
-      }
-      fs.writeFileSync(targetPath, entry.getData());
-    }
-
-    // 删除临时 zip 文件
-    fs.unlinkSync(zipPath);
-    // 计算图片数量
-    return fs.readdirSync(destDir).filter(f =>
-      /\.(jpg|jpeg|png|gif|bmp|webp)$/i.test(f)
-    ).length;
+    return /^task-\d{8}-\d{3,}$/.test(taskId);
   }
 
   /**
-   * 解压目录 ZIP 到指定目录，保留目录结构
-   * 用于目录上传模式，解压到 taskDir 以保留 images/subfolder/pic.jpg 结构
+   * ZIP 解压公共逻辑：预检查（路径遍历/大小/文件数/压缩比）+ 安全解压
+   * 提取自 extractZip / extractZipToDir，消除重复代码
    * @param {string} zipPath - ZIP 文件路径
-   * @param {string} baseDir - 解压目标目录（taskDir）
-   * @param {number} maxSizeMB - 最大解压大小（MB）
+   * @param {string} destDir - 解压目标目录
+   * @param {number} maxSizeMB - 最大解压总大小（MB）
    * @param {number} maxFiles - 最大文件数
-   * @returns {number} 解压的图片数量
+   * @param {boolean} preserveStructure - 是否保留 ZIP 内目录结构（true=保留，false=扁平到 destDir）
+   * @returns {{imageCount: number}} 解压的图片数量
    */
-  extractZipToDir(zipPath, baseDir, maxSizeMB = 200, maxFiles = 500) {
+  _extractZipCommon(zipPath, destDir, maxSizeMB, maxFiles, preserveStructure) {
     const zip = new AdmZip(zipPath);
     const entries = zip.getEntries();
     const MAX_SIZE = maxSizeMB * 1024 * 1024;
@@ -227,7 +175,7 @@ class FileManager {
     const MAX_COMPRESSION_RATIO = 50;
     const IMAGE_REGEX = /\.(jpg|jpeg|png|gif|bmp|webp)$/i;
 
-    // 预检查：总大小和文件数
+    // 预检查：路径遍历、总大小、文件数、压缩比
     let totalSize = 0;
     let totalCompressedSize = 0;
     let fileCount = 0;
@@ -262,13 +210,13 @@ class FileManager {
       }
     }
 
-    // 压缩比检查
+    // 压缩比检查（防 zip bomb）
     if (totalCompressedSize > 0 && (totalSize / totalCompressedSize) > MAX_COMPRESSION_RATIO) {
       fs.unlinkSync(zipPath);
       throw new Error('ZIP compression ratio too high (potential zip bomb)');
     }
 
-    // 安全解压（逐文件解压以检查单文件大小）
+    // 安全解压：逐文件解压并检查单文件大小
     for (const entry of entries) {
       if (entry.isDirectory) continue;
 
@@ -281,7 +229,9 @@ class FileManager {
         continue;
       }
 
-      const targetPath = path.join(baseDir, entry.entryName);
+      // 扁平模式：只取文件名，丢弃 ZIP 内目录结构
+      const entryName = preserveStructure ? entry.entryName : path.basename(entry.entryName);
+      const targetPath = path.join(destDir, entryName);
       const targetDir = path.dirname(targetPath);
       if (!fs.existsSync(targetDir)) {
         fs.mkdirSync(targetDir, { recursive: true });
@@ -293,6 +243,25 @@ class FileManager {
     fs.unlinkSync(zipPath);
 
     return imageCount;
+  }
+
+  extractZip(zipPath, destDir, maxSizeMB = 200, maxFiles = 500) {
+    // 扁平解压：不保留目录结构，图片计数由公共方法返回
+    return this._extractZipCommon(zipPath, destDir, maxSizeMB, maxFiles, false);
+  }
+
+  /**
+   * 解压目录 ZIP 到指定目录，保留目录结构
+   * 用于目录上传模式，解压到 taskDir 以保留 images/subfolder/pic.jpg 结构
+   * @param {string} zipPath - ZIP 文件路径
+   * @param {string} baseDir - 解压目标目录（taskDir）
+   * @param {number} maxSizeMB - 最大解压大小（MB）
+   * @param {number} maxFiles - 最大文件数
+   * @returns {number} 解压的图片数量
+   */
+  extractZipToDir(zipPath, baseDir, maxSizeMB = 200, maxFiles = 500) {
+    // 保留目录结构解压
+    return this._extractZipCommon(zipPath, baseDir, maxSizeMB, maxFiles, true);
   }
 
   countImages(taskId) {

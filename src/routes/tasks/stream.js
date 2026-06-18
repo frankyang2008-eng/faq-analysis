@@ -41,16 +41,27 @@ router.get('/:taskId/stream', validateTaskId, async (req, res) => {
     sendEvent('connected', { taskId, sessionKey: meta.sessionKey, status: meta.status });
 
     const sessionsDir = path.join(TRAJECTORY_BASE_DIR, meta.agentId || 'faq-analysis-v2', 'sessions');
-    const trajectoryPath = trajectoryWatcher.findTrajectoryBySessionKey(sessionsDir, meta.sessionKey);
 
     let unsubscribe = null;
-    if (trajectoryPath && typeof trajectoryWatcher.subscribe === 'function') {
-      unsubscribe = trajectoryWatcher.subscribe(trajectoryPath, (event) => {
-        sendEvent('trajectory', event);
-      });
-    } else {
-      sendEvent('warning', { message: 'trajectory 文件尚未生成或不支持订阅' });
-    }
+    let retryTimer = null;
+    let subscribed = false;
+
+    // 尝试订阅 trajectory 文件；首次未找到时自动重试，直到连接关闭或找到文件
+    const attemptSubscribe = () => {
+      if (subscribed) return;
+      const trajectoryPath = trajectoryWatcher.findTrajectoryBySessionKey(sessionsDir, meta.sessionKey);
+      if (trajectoryPath && typeof trajectoryWatcher.subscribe === 'function') {
+        subscribed = true;
+        unsubscribe = trajectoryWatcher.subscribe(trajectoryPath, (event) => {
+          sendEvent('trajectory', event);
+        });
+        sendEvent('subscribed', { trajectoryPath });
+      } else {
+        // 文件尚未生成，3 秒后重试（OpenClaw 可能延迟 60-90 秒创建 trajectory.jsonl）
+        retryTimer = setTimeout(attemptSubscribe, 3000);
+      }
+    };
+    attemptSubscribe();
 
     const heartbeat = setInterval(() => {
       try { res.write(': heartbeat\n\n'); } catch (_) { /* ignore */ }
@@ -58,6 +69,7 @@ router.get('/:taskId/stream', validateTaskId, async (req, res) => {
 
     req.on('close', () => {
       clearInterval(heartbeat);
+      if (retryTimer) clearTimeout(retryTimer);
       if (typeof unsubscribe === 'function') {
         try { unsubscribe(); } catch (_) { /* ignore */ }
       }

@@ -58,6 +58,10 @@ router.post('/:taskId/abort', validateTaskId, async (req, res) => {
     try {
       queueManager.fail(taskId);
     } catch (_) { /* 队列可能无此任务，忽略 */ }
+    // 排队中的任务需同时从队列移除，否则 tryDispatch 仍会调度它重新执行
+    try {
+      queueManager.cancel(taskId);
+    } catch (_) { /* 队列可能无此任务，忽略 */ }
 
     res.json({
       success: true,

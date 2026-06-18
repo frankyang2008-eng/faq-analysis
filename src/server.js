@@ -174,6 +174,7 @@ async function restoreQueue() {
             completedAt: new Date().toISOString()
           });
           log.info(`[Server] 重启恢复: 任务 ${task.id} 已有完整输出，标记为 completed`);
+          // 产物完整已标 completed，不再加入 analyzingTasks，避免占用并发槽位
         } else {
           const reason = output.hasOutput
             ? `服务重启，agent 进程已终止，产物不完整（缺 ${output.missing.join(', ')}），请用户决定是否放弃或重试`
@@ -183,12 +184,13 @@ async function restoreQueue() {
             failCategory: 'restart-recovery'
           });
           log.info(`[Server] 重启恢复: 任务 ${task.id} ${output.hasOutput ? '产物不完整' : '无输出'}，保持 analyzing 等待用户决策`);
+          // 产物不完整：保持 analyzing 状态，占用槽位等待用户决策（放弃后释放）
+          analyzingTasks.push({
+            taskId: task.id,
+            agentId: task.agentId,
+            startedAt: task.triggeredAt || task.createdAt
+          });
         }
-        analyzingTasks.push({
-          taskId: task.id,
-          agentId: task.agentId,
-          startedAt: task.triggeredAt || task.createdAt
-        });
       }
     }
 
@@ -207,7 +209,7 @@ async function restoreQueue() {
 
 // Start server
 if (require.main === module) {
-  app.listen(config.port, () => {
+  app.listen(config.port, async () => {
     log.info(`FAQ Upload Platform running on port ${config.port}`);
     log.info(`Data directory: ${config.dataDir}`);
     if (process.env.API_KEY) {
@@ -215,7 +217,8 @@ if (require.main === module) {
     } else {
       log.info('API Key authentication: DISABLED (no API_KEY env)');
     }
-    restoreQueue();
+    // await 确保队列恢复完成后才接受业务请求，避免启动期竞态
+    await restoreQueue();
   });
 }
 

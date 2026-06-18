@@ -251,7 +251,14 @@
         "default": true,
         "id": "faq-analysis-v2",
         "name": "faq-analysis-v2",
-        "model": "volcengine-agent-plan/minimax-m3",
+        "model": {
+          "primary": "volcengine-agent-plan/minimax-m3",
+          "fallbacks": [
+            "volcengine-agent-plan/doubao-seed-2.0-pro",
+            "volcengine-agent-plan/kimi-k2.6",
+            "volcengine-agent-plan/doubao-seed-2.0-lite"
+          ]
+        },
         "thinkingDefault": "medium",
         "workspace": "/app/data/tasks",
         "agentDir": "/home/node/.openclaw/agents/faq-analysis-v2/agent",

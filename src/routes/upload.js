@@ -90,6 +90,8 @@ router.post('/', upload.fields([
   { name: 'original', maxCount: 1 },
   { name: 'faq', maxCount: 1 }
 ]), (req, res) => {
+  // 预声明到 try 块外，确保 catch 块能访问到 taskId 执行回滚
+  let taskId = null;
   try {
     // 磁盘空间预检查
     if (!checkDiskSpace(500)) {
@@ -120,7 +122,7 @@ router.post('/', upload.fields([
     }
 
     // 验证通过后创建任务
-    const taskId = fileManager.generateTaskId();
+    taskId = fileManager.generateTaskId();
     const meta = fileManager.createTask(taskId, originalName, faqName);
     const taskDir = fileManager.getTaskDir(taskId);
 

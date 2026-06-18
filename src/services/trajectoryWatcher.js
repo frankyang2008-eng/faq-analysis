@@ -270,7 +270,44 @@ function watch({ trajectoryPath, taskId = '', maxWatchMs = DEFAULT_MAX_WATCH_MS 
 }
 
 /**
+ * 流式检查文件是否包含目标字符串，命中即停
+ * 避免全量 readFileSync 大文件到内存
+ * @param {string} filePath - 文件路径
+ * @param {string} needle - 要查找的字符串
+ * @returns {boolean}
+ */
+function _fileContains(filePath, needle) {
+  const CHUNK_SIZE = 64 * 1024; // 64KB 缓冲区
+  let fd;
+  try {
+    fd = fs.openSync(filePath, 'r');
+  } catch (_) {
+    return false;
+  }
+  try {
+    const buf = Buffer.alloc(CHUNK_SIZE);
+    let leftover = '';
+    let bytesRead;
+    // 循环读取文件块，命中即返回 true
+    while ((bytesRead = fs.readSync(fd, buf, 0, CHUNK_SIZE, null)) > 0) {
+      const chunk = leftover + buf.slice(0, bytesRead).toString('utf8');
+      if (chunk.includes(needle)) return true;
+      // 保留最后一段未以换行结尾的内容，防止跨块截断 needle
+      const lastNewline = chunk.lastIndexOf('\n');
+      leftover = lastNewline >= 0 ? chunk.slice(lastNewline + 1) : '';
+    }
+    // 检查文件末尾残留的 leftover
+    return leftover.includes(needle);
+  } catch (_) {
+    return false;
+  } finally {
+    try { fs.closeSync(fd); } catch (_) {}
+  }
+}
+
+/**
  * 根据 sessionKey 在指定目录下查找对应的 trajectory.jsonl 文件
+ * 优化：流式逐块读取命中即停，避免全量加载大文件到内存
  * @param {string} baseDir - trajectory 根目录
  * @param {string} sessionKey - 会话标识
  * @returns {string|null} 找到的文件路径，未找到返回 null
@@ -286,10 +323,7 @@ function findTrajectoryBySessionKey(baseDir, sessionKey) {
         const nested = findTrajectoryBySessionKey(full, sessionKey);
         if (nested) return nested;
       } else if (entry.isFile() && entry.name.endsWith('.jsonl')) {
-        try {
-          const text = fs.readFileSync(full, 'utf8');
-          if (text.includes(sessionKey)) return full;
-        } catch (_) {}
+        if (_fileContains(full, sessionKey)) return full;
       }
     }
   } catch (_) {}

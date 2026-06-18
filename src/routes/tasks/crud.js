@@ -82,6 +82,10 @@ router.delete('/:taskId', validateTaskId, async (req, res) => {
     }
 
     fileManager.deleteTask(taskId);
+    // 排队中的任务需同时从队列移除，否则 tryDispatch 会调度已删除的任务导致报错
+    try {
+      queueManager.cancel(taskId);
+    } catch (_) { /* 队列可能无此任务，忽略 */ }
     res.json({ success: true, message: '任务已删除' });
   } catch (err) {
     log.error('Delete task error:', err);
