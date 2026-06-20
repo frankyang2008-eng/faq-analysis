@@ -339,19 +339,149 @@
               上一步
             </button>
             <div class="wizard-footer__right">
-              <button @click="createTask()"
+              <button @click="addToBatch()"
                       :disabled="loading || !originalFile || !faqFile"
                       class="btn-primary">
                 <span x-show="loading" class="loader loader-sm loader-white"></span>
                 <svg x-show="!loading" class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/>
                 </svg>
-                <span x-text="loading ? uploadStatus || '正在上传...' : '创建任务'"></span>
+                <span x-text="loading ? uploadStatus || '正在添加...' : '添加到批量列表'"></span>
               </button>
             </div>
           </div>
         </div>
 
+      </div>
+
+      <!-- ==================== 批量任务预览 ==================== -->
+      <div x-show="batchTasks.length > 0 && !batchAnalyzing" class="fade-in mt-6">
+        <div class="wizard-card">
+          <div class="wizard-card__header">
+            <div class="wizard-card__badge">✓</div>
+            <div>
+              <h3 class="wizard-card__title">批量任务列表 (<span x-text="batchTasks.length"></span>)</h3>
+              <p class="wizard-card__subtitle">确认无误后点击"开始分析"</p>
+            </div>
+          </div>
+
+          <div class="space-y-3 mt-4">
+            <template x-for="(task, index) in batchTasks" :key="task.id">
+              <div class="file-item" style="padding: 12px 16px;">
+                <div class="flex-1 min-w-0">
+                  <div class="flex items-center gap-2">
+                    <span class="font-medium" style="color: var(--apple-text-primary)" x-text="'#' + (index + 1)"></span>
+                    <span class="text-sm truncate" x-text="task.originalFile.name"></span>
+                    <span class="text-xs" style="color: var(--apple-text-tertiary)">+</span>
+                    <span class="text-sm truncate" x-text="task.faqFile.name"></span>
+                  </div>
+                  <div class="flex items-center gap-3 mt-1">
+                    <span class="text-xs" style="color: var(--apple-text-tertiary)"
+                          x-text="(task.originalFile.size / 1024).toFixed(0) + 'KB + ' + (task.faqFile.size / 1024).toFixed(0) + 'KB'"></span>
+                    <span x-show="task.originalImageFiles.length > 0 || task.faqImageFiles.length > 0"
+                          class="text-xs" style="color: var(--apple-blue)">
+                      📁 <span x-text="(task.originalImageFiles.length + task.faqImageFiles.length) + '张图片'"></span>
+                    </span>
+                    <span x-show="task.imageRefs.hasLocalRefs"
+                          class="text-xs" style="color: var(--apple-orange)">
+                      ⚠️ <span x-text="'检测到' + task.imageRefs.count + '个图片引用未上传'"></span>
+                    </span>
+                    <span class="text-xs" style="color: var(--apple-green)">✅ 就绪</span>
+                  </div>
+                </div>
+                <button @click="removeFromBatch(index)" style="color: var(--apple-red)" class="ml-2 flex-shrink-0">
+                  <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
+                  </svg>
+                </button>
+              </div>
+            </template>
+          </div>
+
+          <div class="mt-4 flex items-center gap-3">
+            <span class="text-sm" style="color: var(--apple-text-secondary)">分析 Agent:</span>
+            <select x-model="batchAgent" class="flex-1" style="max-width: 240px;">
+              <template x-for="agent in agents" :key="agent.id">
+                <option :value="agent.id" x-text="agent.name + ' (' + agent.model + ')'"></option>
+              </template>
+            </select>
+          </div>
+          <p class="text-xs mt-2" style="color: var(--apple-text-tertiary)">
+            ℹ️ 同一 Agent 最多同时处理 4 个任务（1运行+3排队），超出会等待
+          </p>
+
+          <div class="wizard-footer mt-4">
+            <div></div>
+            <div class="wizard-footer__right">
+              <button @click="currentView='upload'" class="btn-secondary">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/>
+                </svg>
+                添加更多任务
+              </button>
+              <button @click="startBatchAnalysis()" :disabled="batchTasks.length === 0 || !batchAgent" class="btn-primary">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/>
+                </svg>
+                开始分析 (<span x-text="batchTasks.length"></span>)
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ==================== 批量分析进度 ==================== -->
+      <div x-show="batchAnalyzing" class="fade-in mt-6">
+        <div class="wizard-card">
+          <div class="wizard-card__header">
+            <div class="wizard-card__badge">
+              <span x-show="batchPhase === 'uploading'" class="loader loader-sm"></span>
+              <span x-show="batchPhase === 'triggering'" class="loader loader-sm"></span>
+            </div>
+            <div>
+              <h3 class="wizard-card__title">
+                批量分析进行中...
+                <span class="text-sm font-normal" style="color: var(--apple-text-secondary)">
+                  <span x-show="batchPhase === 'uploading'">
+                    上传: <span x-text="batchTasks.filter(t => t.status === 'uploaded' || t.status === 'triggered' || t.status === 'failed').length"></span>/<span x-text="batchTasks.length"></span>
+                  </span>
+                  <span x-show="batchPhase === 'triggering'">
+                    触发: <span x-text="batchTasks.filter(t => t.status === 'triggered').length"></span>/<span x-text="batchTasks.length"></span>
+                  </span>
+                </span>
+              </h3>
+            </div>
+          </div>
+
+          <div class="space-y-2 mt-4">
+            <template x-for="(task, index) in batchTasks" :key="task.id">
+              <div class="file-item" style="padding: 8px 16px;">
+                <span class="text-sm font-medium" style="color: var(--apple-text-primary)" x-text="'#' + (index + 1)"></span>
+                <span class="text-sm truncate flex-1" x-text="task.originalFile.name"></span>
+                <span class="text-xs flex-shrink-0"
+                      :style="task.status === 'triggered' ? 'color: var(--apple-green)' :
+                              task.status === 'uploaded' ? 'color: var(--apple-blue)' :
+                              task.status === 'uploading' ? 'color: var(--apple-blue)' :
+                              task.status === 'queue_full' ? 'color: var(--apple-orange)' :
+                              task.status === 'failed' ? 'color: var(--apple-red)' : 'color: var(--apple-text-tertiary)'"
+                      x-text="task.status === 'triggered' ? '✅ 已触发' :
+                              task.status === 'uploaded' ? '✅ 已上传' :
+                              task.status === 'uploading' ? '🔄 ' + (task.uploadProgress || '上传中...') :
+                              task.status === 'queue_full' ? '⏸️ 队列满' :
+                              task.status === 'failed' ? '❌ ' + task.error :
+                              '⏳ 等待'">
+                </span>
+              </div>
+            </template>
+          </div>
+
+          <div class="wizard-footer mt-4" x-show="batchPhase === 'uploading'">
+            <div></div>
+            <button @click="cancelBatch()" class="btn-secondary" style="color: var(--apple-red)">
+              取消（保留已完成）
+            </button>
+          </div>
+        </div>
       </div>
 
       <!-- ==================== 任务管理 ==================== -->
