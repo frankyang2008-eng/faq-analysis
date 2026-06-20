@@ -450,6 +450,68 @@ document.addEventListener('alpine:init', () => {
       this.resetUploadForm();
     },
 
+    // 批量上传图片到指定任务（支持目录压缩包标记）
+    async _uploadImages(taskId, imageFiles) {
+      const imgForm = new FormData();
+      for (const f of imageFiles) {
+        imgForm.append('images', f);
+      }
+      // 单文件且为目录上传压缩包时，标记后端按目录结构解压
+      if (imageFiles.length === 1 && imageFiles[0].name === '__directory_upload__.zip') {
+        imgForm.append('isDirectoryZip', 'true');
+      }
+      const res = await this.apiFetch(`/api/upload/${taskId}/images`, {
+        method: 'POST', body: imgForm
+      });
+      const data = await res.json();
+      if (!data.success) throw new Error(data.error || '图片上传失败');
+    },
+
+    // 上传单个批量任务（原始文档 + FAQ 文档 + 各自图片）
+    async _uploadSingleTask(task) {
+      const formData = new FormData();
+      formData.append('original', task.originalFile);
+      formData.append('faq', task.faqFile);
+      const res = await this.apiFetch('/api/upload', { method: 'POST', body: formData });
+      const data = await res.json();
+      if (!data.success) throw new Error(data.error || '上传失败');
+      const taskId = data.task.id;
+
+      // 按需上传原始文档关联图片
+      if (task.originalImageFiles.length > 0) {
+        task.uploadProgress = '正在上传原始文档图片...';
+        await this._uploadImages(taskId, task.originalImageFiles);
+      }
+      // 按需上传 FAQ 文档关联图片
+      if (task.faqImageFiles.length > 0) {
+        task.uploadProgress = '正在上传FAQ文档图片...';
+        await this._uploadImages(taskId, task.faqImageFiles);
+      }
+      return taskId;
+    },
+
+    // 触发单个任务分析（含 429 队列满标记，供策略 A 重试判断）
+    async _triggerSingleTask(taskId) {
+      const res = await this.apiFetch(`/api/trigger/${taskId}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ agentId: this.batchAgent || undefined })
+      });
+
+      // 429 表示 Agent 队列已满，标记后由调用方决定重试策略
+      if (res.status === 429) {
+        const data = await res.json();
+        const err = new Error(data.error || 'Agent 队列已满');
+        err.isQueueFull = true;
+        throw err;
+      }
+
+      const data = await res.json();
+      if (!data.success) {
+        throw new Error(data.error || '触发失败');
+      }
+    },
+
     // 简易 Toast 提示（非阻断式）
     _showToast(message, type = 'info') {
       const colors = {
