@@ -66,6 +66,11 @@ document.addEventListener('alpine:init', () => {
     // Agent 相关
     agents: [],
     selectedAgent: '',
+    // 批量任务列表
+    batchTasks: [],
+    batchAgent: '',
+    batchAnalyzing: false,
+    batchPhase: '',
     settingsAgents: [],
     showAddForm: false,
     newAgent: { id: '', name: '', model: '', thinking: 'high', timeout: 600, default: false },
