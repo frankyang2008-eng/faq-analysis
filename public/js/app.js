@@ -542,45 +542,17 @@ document.addEventListener('alpine:init', () => {
           return;
         }
 
-        // 阶段二：逐个触发分析，遇队列满则标记后续任务
+        // 阶段二：逐个触发分析，复用 BatchAnalyzer 纯函数（策略A：遇429立即停止）
         this.batchPhase = 'triggering';
-        let queueFullHit = false;
-
-        for (const task of uploadedTasks) {
-          if (queueFullHit) {
-            task.status = 'queue_full';
-            task.error = 'Agent 队列已满，未触发';
-            continue;
-          }
-
-          try {
-            await this._triggerSingleTask(task.taskId);
-            task.status = 'triggered';
-          } catch (e) {
-            if (e.isQueueFull) {
-              queueFullHit = true;
-              task.status = 'queue_full';
-              task.error = 'Agent 队列已满，未触发';
-            } else {
-              task.status = 'failed';
-              task.error = e.message;
-            }
-          }
-        }
+        const stats = await window.BatchAnalyzer.runBatchTriggerLoop(
+          uploadedTasks,
+          (taskId) => this._triggerSingleTask(taskId)
+        );
 
         // 汇总结果并提示
-        const succeeded = this.batchTasks.filter(t => t.status === 'triggered');
-        const failed = this.batchTasks.filter(t => t.status === 'failed');
-        const queueFull = this.batchTasks.filter(t => t.status === 'queue_full');
-
-        let msg = `${succeeded.length} 个任务已开始分析`;
-        if (queueFull.length > 0) {
-          msg += `，${queueFull.length} 个因 Agent 队列已满未触发（可在任务列表手动触发）`;
-        }
-        if (failed.length > 0) {
-          msg += `，${failed.length} 个失败`;
-        }
-        this._showToast(msg, (failed.length > 0 || queueFull.length > 0) ? 'warning' : 'success');
+        const msg = window.BatchAnalyzer.summarizeBatchResult(stats);
+        const hasIssue = stats.failed > 0 || stats.queueFull > 0;
+        this._showToast(msg, hasIssue ? 'warning' : 'success');
 
         await this.loadTasks();
         this.currentView = 'tasks';
