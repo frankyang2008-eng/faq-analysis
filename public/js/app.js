@@ -512,6 +512,103 @@ document.addEventListener('alpine:init', () => {
       }
     },
 
+    // 批量分析主流程：上传 -> 触发，遇 429 队列满则停止后续触发（策略A）
+    async startBatchAnalysis() {
+      if (this.batchTasks.length === 0) return;
+      if (!this.batchAgent) { alert('请选择分析 Agent'); return; }
+
+      this.batchAnalyzing = true;
+      this.batchPhase = 'uploading';
+
+      try {
+        // 阶段一：逐个上传文档
+        for (const task of this.batchTasks) {
+          if (task.status === 'failed') continue;
+          task.status = 'uploading';
+          task.uploadProgress = '正在上传文档...';
+          try {
+            const taskId = await this._uploadSingleTask(task);
+            task.taskId = taskId;
+            task.status = 'uploaded';
+          } catch (e) {
+            task.status = 'failed';
+            task.error = e.message;
+          }
+        }
+
+        const uploadedTasks = this.batchTasks.filter(t => t.status === 'uploaded');
+        if (uploadedTasks.length === 0) {
+          alert('所有任务上传失败，请检查后重试');
+          return;
+        }
+
+        // 阶段二：逐个触发分析，遇队列满则标记后续任务
+        this.batchPhase = 'triggering';
+        let queueFullHit = false;
+
+        for (const task of uploadedTasks) {
+          if (queueFullHit) {
+            task.status = 'queue_full';
+            task.error = 'Agent 队列已满，未触发';
+            continue;
+          }
+
+          try {
+            await this._triggerSingleTask(task.taskId);
+            task.status = 'triggered';
+          } catch (e) {
+            if (e.isQueueFull) {
+              queueFullHit = true;
+              task.status = 'queue_full';
+              task.error = 'Agent 队列已满，未触发';
+            } else {
+              task.status = 'failed';
+              task.error = e.message;
+            }
+          }
+        }
+
+        // 汇总结果并提示
+        const succeeded = this.batchTasks.filter(t => t.status === 'triggered');
+        const failed = this.batchTasks.filter(t => t.status === 'failed');
+        const queueFull = this.batchTasks.filter(t => t.status === 'queue_full');
+
+        let msg = `${succeeded.length} 个任务已开始分析`;
+        if (queueFull.length > 0) {
+          msg += `，${queueFull.length} 个因 Agent 队列已满未触发（可在任务列表手动触发）`;
+        }
+        if (failed.length > 0) {
+          msg += `，${failed.length} 个失败`;
+        }
+        this._showToast(msg, (failed.length > 0 || queueFull.length > 0) ? 'warning' : 'success');
+
+        await this.loadTasks();
+        this.currentView = 'tasks';
+        this.batchTasks = [];
+      } finally {
+        this.batchAnalyzing = false;
+        this.batchPhase = '';
+      }
+    },
+
+    // 从批量列表移除指定任务
+    removeFromBatch(index) {
+      this.batchTasks.splice(index, 1);
+    },
+
+    // 取消批量分析：标记未完成任务为失败
+    cancelBatch() {
+      this.batchAnalyzing = false;
+      this.batchPhase = '';
+      const unfinished = this.batchTasks.filter(t =>
+        t.status === 'pending' || t.status === 'uploading'
+      );
+      for (const task of unfinished) {
+        task.status = 'failed';
+        task.error = '用户取消';
+      }
+    },
+
     // 简易 Toast 提示（非阻断式）
     _showToast(message, type = 'info') {
       const colors = {
