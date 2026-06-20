@@ -16,7 +16,9 @@ services:
         NODE_IMAGE_REGISTRY: docker.m.daocloud.io/library/
         NPM_REGISTRY: https://registry.npmmirror.com
         DEBIAN_MIRROR: https://mirrors.tuna.tsinghua.edu.cn
-    image: faq-v2-openclaw:2026.06.15-r13
+        # 显式锚定当前生产版本：build 默认 = 当前版本修订；升级时改这一行
+        OPENCLAW_VERSION: 2026.6.9-beta.1
+    image: faq-v2-openclaw:2026.06.20-r15
     container_name: FAQ-V2
     hostname: faq-v2
     restart: unless-stopped
@@ -55,9 +57,8 @@ services:
       FAQ_V2_PORT: "33991"
       # PORT 是 src/utils/config.js 实际读取的变量（默认 3000，需要显式设为 33991）
       PORT: "33991"
-      FAQ_V2_API_KEY: ${FAQ_V2_API_KEY}
-      # API_KEY 同名兼容（src/server.js 的 apiKeyAuth 中间件读取此变量）
-      API_KEY: ${FAQ_V2_API_KEY}
+      # FAQ_V2_API_KEY / API_KEY 由 env_file: .env.v2 直接注入（不要在此处用 ${...} 占位，
+      # 否则会在 compose 解析阶段被宿主 shell 环境替换为空串，覆盖 env_file 注入值）
       # FAQ-V2 任务目录（容器内绝对路径，OpenClaw agent 与 FAQ-V2 共享同一挂载源）
       DATA_DIR: /app/data/tasks
       # OpenClaw agent 在容器内执行，传给 agent 的 --task-dir 必须在 workspace 内

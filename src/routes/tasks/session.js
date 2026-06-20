@@ -49,8 +49,15 @@ router.get('/:taskId/session', validateTaskId, async (req, res) => {
 
     res.json({ success: true, events, sessionKey: meta.sessionKey, status: meta.status });
   } catch (e) {
-    log.warn('[tasks/session] Error:', e.message);
-    res.json({ success: true, events: [], message: '获取会话内容失败: ' + e.message });
+    // P0 修复：CLI 调用失败不再伪装为 200 + success:true + events:[]
+    // 改为 502（Bad Gateway，下游 CLI 不可用），让前端能识别真实故障并提示用户
+    log.error({ taskId: req.params.taskId, err: e.message }, 'Failed to fetch session events');
+    res.status(502).json({
+      success: false,
+      error: 'CLI execution failed',
+      detail: e.message,
+      events: []
+    });
   }
 });
 
@@ -119,8 +126,14 @@ router.get('/:taskId/agent-info', validateTaskId, async (req, res) => {
         }
       });
     } catch (cliErr) {
+      // P0 修复：CLI 故障不再伪装为"正常降级"。
+      // 仍返回 200（保留前端兜底数据），但加 degraded:true 让前端能显式提示
+      // "实时数据不可用，显示历史快照"，避免用户以为一切正常。
+      log.warn({ taskId, err: cliErr.message }, 'CLI agent-info unavailable, falling back to meta-only');
       res.json({
         success: true,
+        degraded: true,
+        degradeReason: cliErr.message?.slice(0, 200) || 'openclaw CLI unavailable',
         agentInfo: {
           ...baseInfo,
           source: 'meta-only',

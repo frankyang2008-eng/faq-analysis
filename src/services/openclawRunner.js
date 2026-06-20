@@ -306,7 +306,8 @@ function runCliAndRegister({ cmd, args, taskId, agentId, sessionKey }) {
 function abortTask(taskId) {
   const entry = _runningChildren.get(taskId);
   if (!entry) {
-    return { aborted: false, reason: '未找到运行中的子进程（可能已结束）' };
+    // 进程已不存在（任务已结束或重复点击）—— 是常见无害场景
+    return { aborted: false, reason: '未找到运行中的子进程（可能已结束）', killOk: true };
   }
   try {
     entry.userAborted = true;
@@ -321,9 +322,21 @@ function abortTask(taskId) {
         } catch (_) {}
       }
     }, 5000);
-    return { aborted: true, reason: 'SIGTERM 已发送' };
+    return { aborted: true, reason: 'SIGTERM 已发送', killOk: true };
   } catch (e) {
-    return { aborted: false, reason: `kill 失败: ${e.message}` };
+    // P1 修复：精准区分 kill 失败原因
+    // ESRCH = 进程已不存在（无害）；其它（EPERM 等）= 真实失败，可能孤儿进程
+    const isHarmless = e.code === 'ESRCH';
+    log[isHarmless ? 'info' : 'error'](
+      `${LOG_PREFIX} 任务 ${taskId}: kill 失败 (code=${e.code}): ${e.message}` +
+        (isHarmless ? '（进程已不存在，无害）' : '（可能孤儿进程，需排查）')
+    );
+    return {
+      aborted: false,
+      reason: `kill 失败: ${e.message}`,
+      killOk: isHarmless,
+      errorCode: e.code || null
+    };
   }
 }
 
@@ -569,7 +582,11 @@ async function _executeCli({ cmd, args, taskId, agentId, sessionKey, state }) {
         failReason,
         failCategory,
         cliExitCode: exitCode,
-        cliStderr: (execErr.stderr || '').slice(0, 2000)
+        cliStderr: (execErr.stderr || '').slice(0, 2000),
+        // P1 修复：明确告诉前端 CLI 已退出，前端可显示"已中断，可重试"按钮
+        // 而不是让用户面对"永远转圈"的灰色态
+        runtimeFailed: true,
+        runtimeExitedAt: new Date().toISOString()
       });
     } catch (metaErr) {
       log.warn(`${LOG_PREFIX} 任务 ${taskId}: updateMeta 失败（不影响资源清理）: ${metaErr.message}`);
@@ -806,11 +823,51 @@ async function runAnalysis(taskId, agentId) {
   }
 }
 
+/**
+ * P1 修复：runAnalysis 顶层兜底包装
+ * 防止 fire-and-forget 调用泄漏 unhandledRejection 触发 process.exit(1)
+ *
+ * 三层兜底：
+ * 1. runAnalysis 内部已有 try/catch（业务正常路径）
+ * 2. 此处对 runAnalysis 整体加 .catch（防内部 catch 路径再抛）
+ * 3. 兜底 updateMeta 也失败时，捕获并仅 log，绝不外抛
+ *
+ * @param {string} taskId
+ * @param {string} agentId
+ * @returns {Promise<void>} 永远 resolve，绝不 reject
+ */
+function safeRunAnalysis(taskId, agentId) {
+  return runAnalysis(taskId, agentId).catch(async (err) => {
+    log.error(
+      { taskId, agentId, errMsg: err && err.message, stack: err && err.stack },
+      `${LOG_PREFIX} safeRunAnalysis: 顶层异常已捕获，避免 unhandledRejection 导致进程退出`
+    );
+    // 尝试把任务标记为 failed，让前端能识别（不再永久 analyzing）
+    try {
+      await fileManager.updateMeta(taskId, {
+        runtimeFailed: true,
+        runtimeFailedAt: new Date().toISOString(),
+        failCategory: 'system-fatal',
+        failReason: 'runAnalysis 顶层异常: ' + ((err && err.message) || 'unknown')
+      });
+    } catch (metaErr) {
+      // meta 更新也失败时，仅 log，不再外抛（避免 unhandled rejection 链）
+      log.error(
+        { taskId, metaErr: metaErr && metaErr.message },
+        `${LOG_PREFIX} safeRunAnalysis: 兜底 updateMeta 也失败，但已抑制`
+      );
+    }
+    // 释放队列槽位（即使更新 meta 失败也要做）
+    try { queueManager.fail(taskId); } catch (_) { /* ignore */ }
+  });
+}
+
 // 监听队列调度事件，自动执行分析任务
 queueManager.on('dispatch', (tasks) => {
   for (const { taskId, agentId } of tasks) {
     queueManager.markRunning(taskId, agentId);
-    runAnalysis(taskId, agentId);
+    // P1 修复：使用 safeRunAnalysis 替代裸 runAnalysis，避免 unhandledRejection
+    safeRunAnalysis(taskId, agentId);
   }
 });
 
@@ -831,5 +888,6 @@ module.exports = {
   recordTerminalToMeta,
   hasTimeoutCommand,
   waitForOutput,
-  waitForOutputWithWatcher
+  waitForOutputWithWatcher,
+  safeRunAnalysis
 };

@@ -29,6 +29,17 @@ router.get('/', async (req, res) => {
     const tasks = await fileManager.listTasks();
     res.json({ success: true, tasks });
   } catch (err) {
+    // P1 修复：dataDir 消失等基础设施故障返 503（与 /api/ready 一致），
+    // 让前端能区分"真实空数据"与"数据目录挂载丢失"
+    if (err.code === 'EDATADIR_MISSING') {
+      log.error('[crud] dataDir missing at runtime:', err.message);
+      return res.status(503).json({
+        success: false,
+        error: 'Data directory unavailable (mount lost?)',
+        detail: err.message,
+        code: 'EDATADIR_MISSING'
+      });
+    }
     log.error('List tasks error:', err);
     res.status(500).json({ success: false, error: 'Failed to list tasks' });
   }

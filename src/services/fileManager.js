@@ -144,7 +144,15 @@ class FileManager {
         .filter(Boolean)
         .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
     } catch (e) {
-      if (e.code === 'ENOENT') return [];
+      // P1 修复：dataDir ENOENT 不再静默返回空
+      // 构造函数 _ensureDir 已保证启动期目录存在，运行期 ENOENT = 挂载丢失/外部删除
+      // 静默返空会让用户以为"任务消失了"，必须暴露为错误，便于路由层返 503
+      if (e.code === 'ENOENT') {
+        const err = new Error(`Data directory missing at runtime: ${this.dataDir}`);
+        err.code = 'EDATADIR_MISSING';
+        err.userVisible = true;
+        throw err;
+      }
       throw e;
     }
   }

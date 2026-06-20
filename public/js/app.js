@@ -1522,7 +1522,11 @@ document.addEventListener('alpine:init', () => {
         if (data.success) {
           this.agents = data.agents || [];
           const defaultAgent = this.agents.find(a => a.default) || this.agents[0];
-          if (defaultAgent) this.selectedAgent = defaultAgent.id;
+          if (defaultAgent) {
+            this.selectedAgent = defaultAgent.id;
+            // 同步给批量分析所用的 agent，避免 select 视图已选但 model 仍为空导致按钮 disabled
+            if (!this.batchAgent) this.batchAgent = defaultAgent.id;
+          }
         }
       } catch (e) {
         console.error('加载Agent列表失败:', e);

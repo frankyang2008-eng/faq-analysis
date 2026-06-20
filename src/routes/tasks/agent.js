@@ -39,11 +39,12 @@ router.post('/:taskId/abort', validateTaskId, async (req, res) => {
       return res.status(400).json({ error: `任务状态为 ${meta.status}，无需放弃` });
     }
 
-    let killResult = { aborted: false, reason: '未运行' };
+    let killResult = { aborted: false, reason: '未运行', killOk: true };
     try {
       killResult = abortTask(taskId);
     } catch (e) {
       log.warn(`[abort] abortTask 失败（已忽略，继续标记状态）: ${e.message}`);
+      killResult = { aborted: false, reason: e.message, killOk: false };
     }
 
     await fileManager.updateMeta(taskId, {
@@ -52,7 +53,10 @@ router.post('/:taskId/abort', validateTaskId, async (req, res) => {
       failCategory: 'user-aborted',
       completedAt: new Date().toISOString(),
       childKilled: killResult.aborted,
-      childKillReason: killResult.reason
+      childKillReason: killResult.reason,
+      // P1 修复：把 kill 是否真的成功记录到 meta，便于后续排障
+      childKillOk: killResult.killOk !== false,
+      childKillErrorCode: killResult.errorCode || null
     });
 
     try {
@@ -62,6 +66,19 @@ router.post('/:taskId/abort', validateTaskId, async (req, res) => {
     try {
       queueManager.cancel(taskId);
     } catch (_) { /* 队列可能无此任务，忽略 */ }
+
+    // P1 修复：kill 真正失败（非 ESRCH）时返回 409，让前端可显式提示
+    // "已标记 aborted，但子进程未确认终止，可能存在孤儿进程"
+    if (killResult.killOk === false) {
+      return res.status(409).json({
+        success: false,
+        warning: 'task marked aborted but kill signal not confirmed (possible orphan process)',
+        taskId,
+        childKilled: false,
+        detail: killResult.reason,
+        errorCode: killResult.errorCode || null
+      });
+    }
 
     res.json({
       success: true,

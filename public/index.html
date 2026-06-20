@@ -401,6 +401,7 @@
           <div class="mt-4 flex items-center gap-3">
             <span class="text-sm" style="color: var(--apple-text-secondary)">分析 Agent:</span>
             <select x-model="batchAgent" class="flex-1" style="max-width: 240px;">
+              <option value="" disabled>请选择分析 Agent</option>
               <template x-for="agent in agents" :key="agent.id">
                 <option :value="agent.id" x-text="agent.name + ' (' + agent.model + ')'"></option>
               </template>

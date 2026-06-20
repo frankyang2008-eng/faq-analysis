@@ -9,7 +9,9 @@
 ARG NODE_IMAGE_REGISTRY=docker.m.daocloud.io/library/
 ARG NPM_REGISTRY=https://registry.npmmirror.com
 ARG DEBIAN_MIRROR=https://mirrors.tuna.tsinghua.edu.cn
-ARG OPENCLAW_VERSION=2026.6.5
+# 默认值 = 当前生产版本（不带参数 build = 当前版本上的修订，非升级）
+# 升级流程：先在 docker-compose.v2.yml 的 build.args 显式改版本，验证后再同步此默认值
+ARG OPENCLAW_VERSION=2026.6.9-beta.1
 
 # ============================================
 # 阶段 1：构建 OpenClaw 依赖
@@ -19,6 +21,7 @@ FROM ${NODE_IMAGE_REGISTRY}node:24-bookworm AS openclaw-deps
 
 ARG NPM_REGISTRY
 ARG DEBIAN_MIRROR
+ARG OPENCLAW_VERSION
 
 WORKDIR /openclaw-build
 
@@ -86,7 +89,7 @@ RUN rm -f /etc/apt/sources.list.d/debian.sources && \
     printf 'deb %s/debian-security/ bookworm-security main contrib non-free non-free-firmware\n' "${DEBIAN_MIRROR}" >> /etc/apt/sources.list && \
     apt-get update && \
     apt-get install -y --no-install-recommends \
-        curl git hostname lsof openssl procps tini && \
+        curl git hostname lsof openssl procps python3 tini jq tree && \
     rm -rf /var/lib/apt/lists/* && \
     update-ca-certificates
 

@@ -3,7 +3,7 @@ const path = require('path');
 const crypto = require('crypto');
 const cors = require('cors');
 const config = require('./utils/config');
-const { apiKeyAuth } = require('./middleware/auth');
+const { apiKeyAuth, assertApiKeyConfigured } = require('./middleware/auth');
 const queueManager = require('./services/queueManager');
 const fileManager = require('./services/fileManager');
 const log = require('./utils/logger').createLogger('server');
@@ -99,17 +99,41 @@ if (rateLimit) {
   app.use('/api/auth', authLimiter);
 }
 
-// Health check - 免认证
+// Health check - 免认证（liveness：进程存活即可）
 app.get('/api/health', (req, res) => {
   res.json({ status: 'ok', timestamp: new Date().toISOString() });
 });
 
+// Readiness check - 免认证（实质化：检查关键依赖是否就绪）
+// 用途：Docker healthcheck / k8s readinessProbe 调用此端点
+// 任一依赖故障 → 503 → 容器 unhealthy → 自动 restart
+const { performReadinessCheck } = require('./utils/readiness');
+const configManager = require('./services/configManager');
+app.get('/api/ready', async (req, res) => {
+  try {
+    const result = await performReadinessCheck({
+      dataDir: config.dataDir,
+      getAgents: () => configManager.getAgents()
+    });
+    res.status(result.ready ? 200 : 503).json({
+      ready: result.ready,
+      checks: result.checks,
+      timestamp: new Date().toISOString()
+    });
+  } catch (err) {
+    // performReadinessCheck 自身崩溃也算未就绪
+    res.status(503).json({ ready: false, error: err.message, timestamp: new Date().toISOString() });
+  }
+});
+
 // API Key 验证端点 - 免认证
+// 注意：此端点必须与 apiKeyAuth 中间件行为一致
+// 启动期已 fail-fast 保证 API_KEY 一定配置；这里不再有 "未配置则 valid:true" 的特殊分支
 app.post('/api/auth/verify', (req, res) => {
   const apiKey = process.env.API_KEY;
+  // 与 apiKeyAuth 一致的兜底：运行时被 unset 时返回 503（语义是配置/依赖问题）
   if (!apiKey) {
-    // 未设置 API_KEY 时，任何 key 都有效
-    return res.json({ valid: true });
+    return res.status(503).json({ valid: false, error: 'Service unavailable: API_KEY missing at runtime' });
   }
   const providedKey = req.headers['x-api-key'] || req.body.apiKey;
   // 使用常量时间比较防止时序攻击；长度不等时直接拒绝（timingSafeEqual 要求等长 Buffer）
@@ -295,14 +319,78 @@ function startAnalyzingScan() {
 
 // Start server
 if (require.main === module) {
+  // ============================================
+  // [startup-check] 阶段：统一启动期自检
+  // 关键依赖一次性校验，任一缺失立刻 fail-fast
+  // 避免出现"启动了但运行时全 500"的灰色态
+  // ============================================
+  const fs = require('fs');
+  const startupChecks = [];
+
+  // 1. API_KEY 必须配置且足够强
+  const apiKeyCheck = assertApiKeyConfigured();
+  startupChecks.push({
+    name: 'API_KEY',
+    ok: apiKeyCheck.ok,
+    detail: apiKeyCheck.ok
+      ? 'configured (length=' + process.env.API_KEY.length + ')'
+      : apiKeyCheck.message,
+    fatal: true
+  });
+
+  // 2. dataDir 必须可写
+  let dataDirOk = false;
+  let dataDirMsg = '';
+  try {
+    fs.accessSync(config.dataDir, fs.constants.W_OK);
+    dataDirOk = true;
+    dataDirMsg = config.dataDir;
+  } catch (e) {
+    dataDirMsg = `${config.dataDir}: ${e.code || e.message}`;
+  }
+  startupChecks.push({ name: 'dataDir', ok: dataDirOk, detail: dataDirMsg, fatal: true });
+
+  // 3. agents.json 可读（非 fatal：空 agents 允许启动，由 /api/ready 报 unready）
+  let agentsCount = 0;
+  let agentsOk = false;
+  let agentsMsg = '';
+  try {
+    const cm = require('./services/configManager');
+    // 同步读，避免启动期异步竞态；getAgents 内部是 readFileSync
+    const agents = cm.getAgentsSync ? cm.getAgentsSync() : null;
+    if (Array.isArray(agents)) {
+      agentsCount = agents.length;
+      agentsOk = true;
+      agentsMsg = `${agentsCount} agent(s) loaded`;
+    } else {
+      // 异步版本：跳过，让 /api/ready 兜底
+      agentsOk = true;
+      agentsMsg = 'deferred to /api/ready';
+    }
+  } catch (e) {
+    agentsMsg = e.message;
+  }
+  startupChecks.push({ name: 'agents', ok: agentsOk, detail: agentsMsg, fatal: false });
+
+  // 输出统一的启动检查清单
+  log.info('========== [startup-check] ==========');
+  for (const c of startupChecks) {
+    const icon = c.ok ? '[OK]  ' : (c.fatal ? '[FATAL]' : '[WARN]');
+    log.info(`${icon} ${c.name}: ${c.detail}`);
+  }
+  log.info('=====================================');
+
+  // 任一 fatal 项失败 → 立即退出
+  const fatalFailures = startupChecks.filter(c => !c.ok && c.fatal);
+  if (fatalFailures.length > 0) {
+    log.fatal({ failed: fatalFailures.map(c => c.name) },
+      `[startup-check] FATAL: ${fatalFailures.length} 项关键检查失败，启动中止`);
+    process.exit(1);
+  }
+
   app.listen(config.port, async () => {
     log.info(`FAQ Upload Platform running on port ${config.port}`);
     log.info(`Data directory: ${config.dataDir}`);
-    if (process.env.API_KEY) {
-      log.info('API Key authentication: ENABLED');
-    } else {
-      log.info('API Key authentication: DISABLED (no API_KEY env)');
-    }
     // await 确保队列恢复完成后才接受业务请求，避免启动期竞态
     await restoreQueue();
     // 启动定期扫描：检测 analyzing 任务的产物是否已齐全（OpenClaw 续跑等场景）
