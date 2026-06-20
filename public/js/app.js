@@ -374,6 +374,37 @@ document.addEventListener('alpine:init', () => {
       }
     },
 
+    // 前端图片引用检测：扫描原始文件与 FAQ 文件中的本地图片引用
+    async _detectImageRefsFrontend(originalFile, faqFile) {
+      // 匹配 Markdown 图片语法 ![alt](src)
+      const mdRegex = /!\[[^\]]*\]\(([^)]+)\)/g;
+      // 匹配 HTML <img src="..."> 标签
+      const htmlRegex = /<img[^>]+src=["']([^"']+)["'][^>]*>/gi;
+      const localRefs = [];
+
+      // 遍历原始文件与 FAQ 文件，提取本地图片引用
+      for (const file of [originalFile, faqFile]) {
+        const text = await file.text();
+        let match;
+        // 提取 Markdown 图片引用，排除 http(s) 绝对地址
+        while ((match = mdRegex.exec(text)) !== null) {
+          if (!/^https?:\/\//i.test(match[1].trim())) localRefs.push(match[1].trim());
+        }
+        // 提取 HTML 图片引用，排除 http(s) 绝对地址
+        while ((match = htmlRegex.exec(text)) !== null) {
+          if (!/^https?:\/\//i.test(match[1].trim())) localRefs.push(match[1].trim());
+        }
+      }
+
+      // 去重后返回检测结果
+      const uniqueRefs = [...new Set(localRefs)];
+      return {
+        hasLocalRefs: uniqueRefs.length > 0,
+        localRefs: uniqueRefs,
+        count: uniqueRefs.length,
+      };
+    },
+
     // 简易 Toast 提示（非阻断式）
     _showToast(message, type = 'info') {
       const colors = {
