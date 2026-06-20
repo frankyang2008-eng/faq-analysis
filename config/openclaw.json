@@ -217,7 +217,12 @@
           "enabled": true
         },
         "notifyUser": true,
-        "truncateAfterCompaction": true
+        "truncateAfterCompaction": true,
+        "qualityGuard": {
+          "enabled": true,
+          "maxRetries": 1
+        },
+        "recentTurnsPreserve": 4
       },
       "maxConcurrent": 5,
       "subagents": {
