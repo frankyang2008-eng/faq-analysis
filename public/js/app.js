@@ -410,6 +410,46 @@ document.addEventListener('alpine:init', () => {
       };
     },
 
+    // 将当前上传表单的内容加入批量任务队列
+    async addToBatch() {
+      // 缺少原始文件或 FAQ 文件时直接返回，不加入队列
+      if (!this.originalFile || !this.faqFile) return;
+
+      // 复用前端图片引用检测逻辑，识别当前文件中的本地图片引用
+      const imageRefs = await this._detectImageRefsFrontend(
+        this.originalFile, this.faqFile
+      );
+
+      // 构造批量任务项，快照当前表单状态
+      const taskItem = {
+        id: crypto.randomUUID(),
+        originalFile: this.originalFile,
+        faqFile: this.faqFile,
+        originalImageFiles: [...this.originalImageFiles],
+        faqImageFiles: [...this.faqImageFiles],
+        originalDirectoryName: this.originalDirectoryFiles.length > 0
+          ? this.originalDirectoryFiles[0].split('/')[0] : '',
+        faqDirectoryName: this.faqDirectoryFiles.length > 0
+          ? this.faqDirectoryFiles[0].split('/')[0] : '',
+        imageRefs,
+        status: 'pending',
+        error: '',
+        taskId: '',
+        uploadProgress: '',
+      };
+
+      // 推入批量任务队列
+      this.batchTasks.push(taskItem);
+
+      // 若尚未设置批量分析使用的 Agent，则用当前选中的 Agent 初始化
+      if (!this.batchAgent) {
+        this.batchAgent = this.selectedAgent || '';
+      }
+
+      // 重置上传表单，便于继续添加下一个任务
+      this.resetUploadForm();
+    },
+
     // 简易 Toast 提示（非阻断式）
     _showToast(message, type = 'info') {
       const colors = {
