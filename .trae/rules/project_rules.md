@@ -34,8 +34,13 @@
 - 标准登录端口为 33991，登录用户为 `root`
 
 ### 2.2 隧道恢复
-- 使用 `~/restart.sh` 一键重建 8 条 SSH 隧道
-- 子命令：`./restart.sh status`、`./restart.sh stop`、`./restart.sh restart`
+- 使用 `~/OpenClaw/log/tun-tools.sh` 一键重建 8 条 SSH 隧道（脚本内容与原 restart.sh 完全一致，仅文件位置变更）
+- 子命令：
+  - `~/OpenClaw/log/tun-tools.sh`         # 重建所有隧道
+  - `~/OpenClaw/log/tun-tools.sh status`  # 仅查看当前状态
+  - `~/OpenClaw/log/tun-tools.sh stop`    # 仅停止隧道
+  - `~/OpenClaw/log/tun-tools.sh -v`      # verbose 模式
+- 隧道日志：`~/OpenClaw/log/openviking-tunnel.log`
 
 ### 2.3 服务器/容器写操作的安全约束
 - **当用户明确告知"任务正在跑"时，禁止对服务器或容器做任何写操作**（包括 scp / docker cp / docker exec -u root / kubectl 等）
