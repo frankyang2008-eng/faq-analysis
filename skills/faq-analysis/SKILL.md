@@ -94,13 +94,19 @@ version: 3.1-compact
 }
 ```
 
-**Turn 4 自检命令**：
+**Turn 4 自检命令**（注意：所有 grep 必须避开"无匹配=exit 1"陷阱，全部用 awk 计数 + 显式 exit 码）：
 ```
-exec grep -cE "^### |^## " {task-dir}/faq.md
-exec grep -cE "^### |^## " {task-dir}/output/revised-faq.md
+exec awk '/^### |^## /{c++} END{print c+0}' {task-dir}/faq.md
+exec awk '/^### |^## /{c++} END{print c+0}' {task-dir}/output/revised-faq.md
 exec cat {task-dir}/output/score-summary.json | jq ".total_questions, (.per_question_scores | length)"
-exec for q in $(cat {task-dir}/output/score-summary.json | jq -r '.per_question_scores[].q'); do text=$(cat {task-dir}/output/score-summary.json | jq -r ".per_question_scores[]|select(.q==$q)|.evidence_text"); [ -n "$text" ] && { grep -nF "$text" {task-dir}/original.md >/dev/null 2>&1 && echo "✅ Q$q" || echo "❌ Q$q 证据不在原文"; } || echo "⚠️ Q$q 缺 evidence_text"; done
+exec for q in $(cat {task-dir}/output/score-summary.json | jq -r '.per_question_scores[].q'); do text=$(cat {task-dir}/output/score-summary.json | jq -r ".per_question_scores[]|select(.q==$q)|.evidence_text"); [ -n "$text" ] && { grep -nF "$text" {task-dir}/original.md >/dev/null 2>&1 && echo "✅ Q$q" || echo "❌ Q$q 证据不在原文"; } || echo "⚠️ Q$q 缺 evidence_text"; done | tee {task-dir}/output/.evidence-check.txt
+exec f={task-dir}/output/.evidence-check.txt; [ -f "$f" ] || { echo "[ERR] 校验文件不存在: $f" >&2; exit 2; }; fails=$(awk '/^❌|^⚠️/{c++} END{print c+0}' "$f"); if [ "$fails" -eq 0 ]; then echo "✅ 全部通过 ($(wc -l < "$f") 题)"; else echo "[FAIL] 发现 $fails 个失败/警告项："; grep -E "^❌|^⚠️" "$f"; exit 1; fi
 ```
+
+退出码语义（精细化三档）：
+- exit 0：自检全部通过（无 ❌ 无 ⚠️）—— OpenClaw UI 不会误报
+- exit 1：找到 ❌/⚠️ → 真有失败需修正（按下方规则下调分数后重新 write + 重跑自检）
+- exit 2：校验文件读不开 → 真错误（流程上游 tee 失败，需要排查）
 
 校验结果：❌ → 下调至 2 分 + reason 追加"证据无法定位"；⚠️ → 下调至 2 分 + reason 追加"缺少逐字证据"。修正后重新 write + 重新校验。
 
