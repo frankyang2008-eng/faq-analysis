@@ -69,6 +69,77 @@ function classifyTerminal(data, lastStopReason) {
 }
 
 /**
+ * 组装 terminal 事件的 emit 载荷（从 watch#processChunk 抽取，便于单测）
+ * @param {object} cls - classifyTerminal 返回的 { category, reason }
+ * @param {object} evt - session.ended 原始事件
+ * @param {string|null} stopReason - 暂存的最近 model.completed stopReason
+ * @returns {object} terminal 载荷
+ */
+function buildTerminalEmitPayload(cls, evt, stopReason) {
+  return {
+    category: cls.category,
+    reason: cls.reason,
+    sessionKey: evt.sessionKey || null,
+    sessionId: evt.sessionId || null,
+    stopReason: stopReason,
+    raw: evt
+  };
+}
+
+/**
+ * 纯函数：解析一段 trajectory chunk 文本，返回待 emit 的事件与终态载荷
+ * 从 watch#processChunk 抽取，消除 watch 的解析职责，使其可独立单测。
+ *
+ * 跨 chunk 状态通过 ctx 传入并返回更新后的 ctx：
+ *   - pendingLastStopReason: 最近一次 model.completed 的 stopReason
+ *   - lastEmittedTerminalTs: 已发出 terminal 事件的最大 ts（防重复）
+ *
+ * @param {string} chunkText - 一段（可能多行）trajectory 文本
+ * @param {object} ctx - { pendingLastStopReason, lastEmittedTerminalTs }
+ * @returns {{events:Array, modelCompleted:Array, sessionEnded:Array, terminals:Array, ctx:object}}
+ */
+function parseChunk(chunkText, ctx = {}) {
+  let pendingLastStopReason = ctx.pendingLastStopReason || null;
+  let lastEmittedTerminalTs = ctx.lastEmittedTerminalTs || null;
+  const events = [];
+  const modelCompleted = [];
+  const sessionEnded = [];
+  const terminals = [];
+
+  const lines = (chunkText || '').split('\n');
+  for (const line of lines) {
+    const evt = safeParseLine(line);
+    if (!evt || !evt.type) continue;
+
+    events.push(evt);
+
+    if (evt.type === 'model.completed') {
+      const sr = extractLastStopReason(evt);
+      if (sr) pendingLastStopReason = sr;
+      modelCompleted.push(evt);
+    } else if (evt.type === 'session.ended') {
+      sessionEnded.push(evt);
+      // 防重复：仅最新 ts 的 session.ended 触发 terminal
+      const ts = evt.ts || '';
+      if (lastEmittedTerminalTs && ts && ts <= lastEmittedTerminalTs) continue;
+      lastEmittedTerminalTs = ts || lastEmittedTerminalTs;
+      const cls = classifyTerminal(evt.data, pendingLastStopReason);
+      terminals.push(buildTerminalEmitPayload(cls, evt, pendingLastStopReason));
+      // 重置：下一次 attempt 会有新的 model.completed
+      pendingLastStopReason = null;
+    }
+  }
+
+  return {
+    events,
+    modelCompleted,
+    sessionEnded,
+    terminals,
+    ctx: { pendingLastStopReason, lastEmittedTerminalTs }
+  };
+}
+
+/**
  * 解析 trajectory.jsonl 的一行 JSON
  * 解析失败返回 null（容错：未知字段 / 非 JSON 行 / schema 升级）
  */
@@ -154,36 +225,16 @@ function watch({ trajectoryPath, taskId = '', maxWatchMs = DEFAULT_MAX_WATCH_MS 
   }, maxWatchMs);
 
   function processChunk(chunkText) {
-    const lines = chunkText.split('\n');
-    for (const line of lines) {
-      const evt = safeParseLine(line);
-      if (!evt || !evt.type) continue;
+    // 委托纯函数 parseChunk 解析，watch 只负责 emit（编排职责单一）
+    const result = parseChunk(chunkText, { pendingLastStopReason, lastEmittedTerminalTs });
+    // 回填跨 chunk 状态
+    pendingLastStopReason = result.ctx.pendingLastStopReason;
+    lastEmittedTerminalTs = result.ctx.lastEmittedTerminalTs;
 
-      emitter.emit('event', evt);
-
-      if (evt.type === 'model.completed') {
-        const sr = extractLastStopReason(evt);
-        if (sr) pendingLastStopReason = sr;
-        emitter.emit('model.completed', evt);
-      } else if (evt.type === 'session.ended') {
-        emitter.emit('session.ended', evt);
-        // 防重复：仅最新 ts 的 session.ended 触发 terminal
-        const ts = evt.ts || '';
-        if (lastEmittedTerminalTs && ts && ts <= lastEmittedTerminalTs) continue;
-        lastEmittedTerminalTs = ts || lastEmittedTerminalTs;
-        const cls = classifyTerminal(evt.data, pendingLastStopReason);
-        emitter.emit('terminal', {
-          category: cls.category,
-          reason: cls.reason,
-          sessionKey: evt.sessionKey || null,
-          sessionId: evt.sessionId || null,
-          stopReason: pendingLastStopReason,
-          raw: evt
-        });
-        // 重置：下一次 attempt 会有新的 model.completed
-        pendingLastStopReason = null;
-      }
-    }
+    for (const evt of result.events) emitter.emit('event', evt);
+    for (const evt of result.modelCompleted) emitter.emit('model.completed', evt);
+    for (const evt of result.sessionEnded) emitter.emit('session.ended', evt);
+    for (const terminal of result.terminals) emitter.emit('terminal', terminal);
   }
 
   function startTailing() {
@@ -468,6 +519,8 @@ module.exports = {
   extractLastStopReason,
   findTrajectoryBySessionKey,
   subscribe,
+  parseChunk,
+  buildTerminalEmitPayload,
   // 暴露给测试
   _internal: { safeParseLine, _sharedWatchers }
 };

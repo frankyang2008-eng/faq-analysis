@@ -241,6 +241,110 @@ describe('TrajectoryWatcher', () => {
   });
 
   /* -------------------- findTrajectoryBySessionKey -------------------- */
+  describe('parseChunk()', () => {
+    test('解析多行 chunk，按 type 收集 events/modelCompleted/sessionEnded', () => {
+      const chunk = [
+        JSON.stringify({ type: 'model.completed', data: { messagesSnapshot: [] } }),
+        JSON.stringify({ type: 'session.ended', ts: 't1', data: { status: 'success' }, sessionKey: 'k1' }),
+        ''
+      ].join('\n');
+      const r = trajectoryWatcher.parseChunk(chunk, {});
+      expect(r.events).toHaveLength(2);
+      expect(r.modelCompleted).toHaveLength(1);
+      expect(r.sessionEnded).toHaveLength(1);
+    });
+
+    test('model.completed 刷新 pendingLastStopReason 并写入 ctx', () => {
+      const chunk = JSON.stringify({
+        type: 'model.completed',
+        data: { messagesSnapshot: [{ role: 'assistant', stopReason: 'length' }] }
+      });
+      const r = trajectoryWatcher.parseChunk(chunk, {});
+      expect(r.ctx.pendingLastStopReason).toBe('length');
+    });
+
+    test('session.ended 触发 terminal，stopReason 来自同 attempt 的 model.completed', () => {
+      const chunk = [
+        JSON.stringify({ type: 'model.completed', data: { messagesSnapshot: [{ role: 'assistant', stopReason: 'length' }] } }),
+        JSON.stringify({ type: 'session.ended', ts: 't1', data: { status: 'error', terminalError: 'non_deliverable_terminal_turn' }, sessionKey: 'k1' })
+      ].join('\n');
+      const r = trajectoryWatcher.parseChunk(chunk, {});
+      expect(r.terminals).toHaveLength(1);
+      expect(r.terminals[0].category).toBe('length-truncated');
+      expect(r.terminals[0].stopReason).toBe('length');
+      expect(r.terminals[0].sessionKey).toBe('k1');
+    });
+
+    test('session.ended 后 pendingLastStopReason 被重置（下一 attempt 刷新）', () => {
+      const chunk = [
+        JSON.stringify({ type: 'model.completed', data: { messagesSnapshot: [{ role: 'assistant', stopReason: 'length' }] } }),
+        JSON.stringify({ type: 'session.ended', ts: 't1', data: { status: 'success' } })
+      ].join('\n');
+      const r = trajectoryWatcher.parseChunk(chunk, {});
+      expect(r.ctx.pendingLastStopReason).toBeNull();
+    });
+
+    test('防重复：同 ts 或更早 ts 的 session.ended 不再触发 terminal', () => {
+      const chunk = [
+        JSON.stringify({ type: 'session.ended', ts: 't2', data: { status: 'success' } }),
+        JSON.stringify({ type: 'session.ended', ts: 't1', data: { status: 'error', aborted: true } }) // 更早 ts
+      ].join('\n');
+      const r = trajectoryWatcher.parseChunk(chunk, { lastEmittedTerminalTs: null });
+      expect(r.terminals).toHaveLength(1);
+      expect(r.terminals[0].category).toBe('success');
+    });
+
+    test('跨 chunk 调用：ctx 传递 pendingLastStopReason 与 lastEmittedTerminalTs', () => {
+      // chunk1: model.completed 设 stopReason
+      const chunk1 = JSON.stringify({
+        type: 'model.completed',
+        data: { messagesSnapshot: [{ role: 'assistant', stopReason: 'length' }] }
+      });
+      const r1 = trajectoryWatcher.parseChunk(chunk1, {});
+      // chunk2: session.ended 用 chunk1 的 ctx
+      const chunk2 = JSON.stringify({ type: 'session.ended', ts: 't1', data: { status: 'error', terminalError: 'x' } });
+      const r2 = trajectoryWatcher.parseChunk(chunk2, r1.ctx);
+      expect(r2.terminals[0].category).toBe('length-truncated');
+      expect(r2.terminals[0].stopReason).toBe('length');
+    });
+
+    test('非 JSON 行与无 type 行被容错跳过', () => {
+      const chunk = [
+        'not a json line',
+        JSON.stringify({ noType: true }),
+        JSON.stringify({ type: 'session.ended', ts: 't1', data: { status: 'success' } }),
+        ''
+      ].join('\n');
+      const r = trajectoryWatcher.parseChunk(chunk, {});
+      expect(r.events).toHaveLength(1);
+      expect(r.sessionEnded).toHaveLength(1);
+    });
+
+    test('空字符串与 null 入参不抛错', () => {
+      expect(() => trajectoryWatcher.parseChunk('', {})).not.toThrow();
+      expect(() => trajectoryWatcher.parseChunk(null, {})).not.toThrow();
+      const r = trajectoryWatcher.parseChunk('', {});
+      expect(r.events).toEqual([]);
+      expect(r.terminals).toEqual([]);
+    });
+
+    test('buildTerminalEmitPayload 组装载荷形状', () => {
+      const payload = trajectoryWatcher.buildTerminalEmitPayload(
+        { category: 'timeout', reason: '会话超时' },
+        { sessionKey: 'k1', sessionId: 's1', data: { status: 'error' } },
+        'length'
+      );
+      expect(payload).toMatchObject({
+        category: 'timeout',
+        reason: '会话超时',
+        sessionKey: 'k1',
+        sessionId: 's1',
+        stopReason: 'length'
+      });
+      expect(payload.raw).toEqual({ sessionKey: 'k1', sessionId: 's1', data: { status: 'error' } });
+    });
+  });
+
   describe('findTrajectoryBySessionKey()', () => {
     test('能在子目录中找到包含 sessionKey 的文件', () => {
       const subDir = path.join(tempDir, 'sessions');
