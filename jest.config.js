@@ -2,8 +2,7 @@ module.exports = {
   testEnvironment: 'node',
   coverageDirectory: 'coverage',
   collectCoverageFrom: [
-    'src/**/*.js',
-    '!src/services/larkBot.js'
+    'src/**/*.js'
   ],
   coverageThreshold: {
     global: {

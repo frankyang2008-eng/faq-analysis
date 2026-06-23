@@ -13,7 +13,6 @@
     "test:integration": "jest tests/integration/ --runInBand --forceExit"
   },
   "dependencies": {
-    "@larksuiteoapi/node-sdk": "^1.28.0",
     "adm-zip": "^0.5.10",
     "cors": "^2.8.5",
     "express": "^4.18.2",
