@@ -83,12 +83,14 @@ async function releaseLock() {
 }
 
 /**
- * 配置变更前自动备份
+ * 配置变更前自动备份（异步，不阻塞事件循环）
  */
-function backupConfig() {
+async function backupConfig() {
   const backupPath = CONFIG_FILE + '.bak';
-  if (fs.existsSync(CONFIG_FILE)) {
-    fs.copyFileSync(CONFIG_FILE, backupPath);
+  try {
+    await fsPromises.copyFile(CONFIG_FILE, backupPath);
+  } catch (e) {
+    if (e.code !== 'ENOENT') throw e; // 源文件不存在（首次写入）是正常，其余抛出
   }
 }
 
@@ -137,17 +139,18 @@ async function _saveConfig(configObj) {
 
   await acquireLock();
   try {
-    backupConfig();
-    fs.writeFileSync(CONFIG_FILE, JSON.stringify(configObj, null, 2) + '\n', 'utf-8');
+    await backupConfig();
+    await fsPromises.writeFile(CONFIG_FILE, JSON.stringify(configObj, null, 2) + '\n', 'utf-8');
     // 写入成功后使缓存失效，下次 getConfig 重新读取
     _invalidateConfigCache();
   } finally {
     await releaseLock();
   }
-  try {
-    _syncToOpenclawJson(configObj.agents || []);
-  } catch (syncErr) {
-    log.warn(`[configManager] 同步 openclaw.json 失败（不影响主流程）: ${syncErr.message}`);
+  // 同步 openclaw.json：失败不再吞错，记录 drift 供观测
+  // agents.json 始终是 source of truth，已写成功不因同步失败回滚
+  const drift = await _syncToOpenclawJson(configObj.agents || []);
+  if (drift) {
+    log.warn(`[configManager] openclaw.json 同步 drift（agents.json 已更新，需人工核对）: ${drift}`);
   }
 }
 
@@ -155,23 +158,29 @@ async function _saveConfig(configObj) {
  * 把 agents.json 的 model/thinking/timeout 同步到 openclaw.json
  * 仅修改 OpenClaw 已有的 agents.list[]；不增加/删除条目（避免破坏其他 agent）
  *
+ * 异步实现：读/写用 fsPromises，schema 校验用 promisified exec（带 5s timeout）。
+ * 失败不抛错，返回 drift 描述字符串供 _saveConfig 记录；agents.json 已写成功不回滚。
+ *
  * @param {Array} agents - FAQ-V2 自有的 agents 数组（来自 agents.json）
+ * @returns {Promise<string|null>} drift 描述（同步失败/校验失败时），成功或跳过返回 null
  */
-function _syncToOpenclawJson(agents) {
-  if (!agents || agents.length === 0) return;
-  if (!fs.existsSync(OPENCLAW_JSON)) {
+async function _syncToOpenclawJson(agents) {
+  if (!agents || agents.length === 0) return null;
+  try {
+    await fsPromises.access(OPENCLAW_JSON);
+  } catch (_) {
     // 容器外 / 测试环境无 openclaw.json，静默跳过
-    return;
+    return null;
   }
   let oc;
   try {
-    oc = JSON.parse(fs.readFileSync(OPENCLAW_JSON, 'utf-8'));
+    oc = JSON.parse(await fsPromises.readFile(OPENCLAW_JSON, 'utf-8'));
   } catch (e) {
-    throw new Error(`openclaw.json 解析失败: ${e.message}`);
+    return `openclaw.json 解析失败: ${e.message}`;
   }
   if (!oc.agents || !Array.isArray(oc.agents.list)) {
     // schema 不符（也可能是旧版结构），保险起见跳过
-    return;
+    return null;
   }
   let touched = 0;
   for (const a of agents) {
@@ -196,22 +205,25 @@ function _syncToOpenclawJson(agents) {
       }
     }
   }
-  if (touched === 0) return;
+  if (touched === 0) return null;
   // 写入前先备份；写入后调用 openclaw config validate 自检；失败则回滚
-  const backup = fs.readFileSync(OPENCLAW_JSON, 'utf-8');
-  fs.writeFileSync(OPENCLAW_JSON, JSON.stringify(oc, null, 2) + '\n', 'utf-8');
+  const backup = await fsPromises.readFile(OPENCLAW_JSON, 'utf-8');
+  await fsPromises.writeFile(OPENCLAW_JSON, JSON.stringify(oc, null, 2) + '\n', 'utf-8');
+  const { exec } = require('child_process');
+  const execAsync = require('util').promisify(exec);
   try {
-    require('child_process').execSync('openclaw config validate', {
-      stdio: 'pipe',
+    await execAsync('openclaw config validate', {
       encoding: 'utf-8',
-      timeout: 5000
+      timeout: 5000,
+      killSignal: 'SIGTERM'
     });
     log.info(`[configManager] openclaw.json 已同步 (${touched} 字段, schema valid)`);
+    return null;
   } catch (e) {
     // schema 校验失败 → 立即回滚，避免容器重启时 Gateway 启动失败
-    fs.writeFileSync(OPENCLAW_JSON, backup, 'utf-8');
-    const stderr = e.stderr ? e.stderr.toString().slice(0, 200) : e.message.slice(0, 200);
-    throw new Error(`openclaw.json schema 校验失败，已回滚: ${stderr}`);
+    await fsPromises.writeFile(OPENCLAW_JSON, backup, 'utf-8');
+    const stderr = e.stderr ? e.stderr.toString().slice(0, 200) : (e.message || '').slice(0, 200);
+    return `openclaw.json schema 校验失败，已回滚: ${stderr}`;
   }
 }
 

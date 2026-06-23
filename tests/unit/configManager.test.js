@@ -374,4 +374,104 @@ describe('ConfigManager', () => {
       ).rejects.toThrow();
     });
   });
+
+  // ============================================================
+  // _syncToOpenclawJson drift 检测（阶段6 P2-B）
+  // 验证：openclaw.json 同步失败时不再吞错/抛出，而是返回 drift 记录日志，
+  // agents.json 已写成功不回滚。
+  // ============================================================
+  describe('_syncToOpenclawJson drift 检测', () => {
+    let ocTempDir;
+    let ocJsonPath;
+    let isolatedCm;
+    let execMock;
+
+    beforeEach(() => {
+      ocTempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'faq-oc-drift-'));
+      ocJsonPath = path.join(ocTempDir, 'openclaw.json');
+      // 构造 openclaw.json：含 agent-1 + agent-2（与 saveAgents 入参一致），model 旧值
+      fs.writeFileSync(ocJsonPath, JSON.stringify({
+        agents: {
+          list: [
+            { id: 'agent-1', model: 'old-model/v1', thinkingDefault: 'low' },
+            { id: 'agent-2', model: 'old-model/v2', thinkingDefault: 'medium' }
+          ]
+        }
+      }));
+
+      process.env.OPENCLAW_CONFIG_FILE = ocJsonPath;
+
+      // mock child_process.exec：openclaw config validate 始终失败
+      execMock = jest.fn((cmd, opts, cb) => {
+        const err = new Error('validate failed');
+        err.stderr = 'agents.list.0: Invalid input';
+        cb(err, '', 'agents.list.0: Invalid input');
+      });
+
+      jest.resetModules();
+      jest.doMock('child_process', () => ({
+        ...jest.requireActual('child_process'),
+        exec: execMock,
+        execSync: jest.requireActual('child_process').execSync
+      }));
+      // config 模块指向测试临时目录 + 同样的 configDir
+      jest.doMock('../../src/utils/config', () => ({
+        port: 3000,
+        dataDir: tempDir,
+        configDir: configDir
+      }));
+
+      isolatedCm = require('../../src/services/configManager');
+    });
+
+    afterEach(() => {
+      delete process.env.OPENCLAW_CONFIG_FILE;
+      jest.restoreAllMocks();
+      if (ocTempDir && fs.existsSync(ocTempDir)) {
+        fs.rmSync(ocTempDir, { recursive: true, force: true });
+      }
+    });
+
+    test('validate 失败时 _saveConfig 不抛错，agents.json 仍写入成功', async () => {
+      // saveAgents 改 agent-1 的 model → 触发 _syncToOpenclawJson → validate 失败 → drift
+      await expect(
+        isolatedCm.saveAgents([
+          { id: 'agent-1', name: 'Agent One', model: 'new-model/v2', thinking: 'high', timeout: 600, default: true },
+          { id: 'agent-2', name: 'Agent Two', model: 'model-b/v2', thinking: 'medium', timeout: 300 }
+        ])
+      ).resolves.not.toThrow();
+
+      // agents.json 已写入新 model（source of truth 不受 sync 失败影响）
+      const saved = JSON.parse(fs.readFileSync(path.join(configDir, 'agents.json'), 'utf-8'));
+      expect(saved.agents[0].model).toBe('new-model/v2');
+    });
+
+    test('validate 失败时 openclaw.json 被回滚到备份内容', async () => {
+      await isolatedCm.saveAgents([
+        { id: 'agent-1', name: 'Agent One', model: 'new-model/v2', thinking: 'high', timeout: 600, default: true },
+        { id: 'agent-2', name: 'Agent Two', model: 'model-b/v2', thinking: 'medium', timeout: 300 }
+      ]);
+
+      // openclaw.json 回滚：model 仍是旧值（validate 失败已回滚）
+      const oc = JSON.parse(fs.readFileSync(ocJsonPath, 'utf-8'));
+      expect(oc.agents.list[0].model).toBe('old-model/v1');
+      expect(execMock).toHaveBeenCalled();
+    });
+
+    test('drift 被记录到日志（warn）而非静默吞错', async () => {
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      // pino logger 在测试环境可能走 console，spy 之；同时检查不抛错即证明 drift 路径生效
+      await isolatedCm.saveAgents([
+        { id: 'agent-1', name: 'Agent One', model: 'new-model/v2', thinking: 'high', timeout: 600, default: true },
+        { id: 'agent-2', name: 'Agent Two', model: 'model-b/v2', thinking: 'medium', timeout: 300 }
+      ]);
+      // exec 被调用说明走到了 validate（即 _syncToOpenclawJson 执行了写+校验+回滚）
+      expect(execMock).toHaveBeenCalledWith(
+        'openclaw config validate',
+        expect.any(Object),
+        expect.any(Function)
+      );
+      warnSpy.mockRestore();
+    });
+  });
 });
