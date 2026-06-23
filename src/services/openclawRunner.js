@@ -770,19 +770,16 @@ async function runAnalysis(taskId, agentId) {
     const outputCheck = await _waitForAndVerifyOutput(taskId, agentConfig, state);
     if (!outputCheck) return; // 已短路处理（watcher 短路 / 轮询超时）
 
-    // 阶段9：成功完成
+    // 阶段9：成功完成（复用 decideTerminalState 判定，与 catch 路径同一判定逻辑）
     cleanupWatcher(state.watcherHandle, state.watcherStartPoll);
     const duration = Math.round((Date.now() - startTime) / 1000);
     // 防御编码：outputCheck 理论上总是 {files, missing, ...}，但极端竞态下可能为 undefined
     const safeFiles = (outputCheck && Array.isArray(outputCheck.files)) ? outputCheck.files : [];
     log.info(`${LOG_PREFIX} 任务 ${taskId} 分析完成，耗时 ${duration}s，输出文件: ${safeFiles.join(', ') || '(检查产物目录)'}`);
-    await fileManager.updateMeta(taskId, {
-      status: 'completed',
-      completedAt: new Date().toISOString(),
-      duration,
-      failReason: null
-    });
-    queueManager.complete(taskId);
+    const decision = decideTerminalState(outputCheck, { completedAt: new Date().toISOString(), duration });
+    await fileManager.updateMeta(taskId, decision.patch);
+    if (decision.releaseSlot === 'complete') queueManager.complete(taskId);
+    else queueManager.fail(taskId);
 
   } catch (err) {
     // 兜底：所有未预期的异常都不应抛出到调用者
@@ -791,22 +788,24 @@ async function runAnalysis(taskId, agentId) {
     log.error(`${LOG_PREFIX} 未预期错误，任务 ${taskId}:`, err);
     log.error(`${LOG_PREFIX} 错误堆栈: ${err && err.stack ? err.stack : '(no stack)'}`);
 
-    // 安全网：catch 触发时再做一次产物校验，齐全则标 completed 而非 failed
+    // 安全网：catch 触发时再做一次产物校验，齐全则标 completed 而非 failed（复用 decideTerminalState）
+    const duration = Math.round((Date.now() - startTime) / 1000);
     try {
       const finalCheck = await fileManager.checkOutput(taskId);
-      if (finalCheck && finalCheck.complete) {
-        const duration = Math.round((Date.now() - startTime) / 1000);
+      const decision = decideTerminalState(finalCheck, {
+        completedAt: new Date().toISOString(),
+        duration,
+        failReason: '系统内部异常，请重试或联系管理员',
+        failCategory: 'internal-error'
+      });
+      if (decision.terminal === 'completed') {
         log.warn(`${LOG_PREFIX} 任务 ${taskId}: catch 路径检测到产物齐全，按 completed 处理（业务优先于代码异常）`);
-        await fileManager.updateMeta(taskId, {
-          status: 'completed',
-          completedAt: new Date().toISOString(),
-          duration,
-          failReason: null
-        });
-        queueManager.complete(taskId);
-        cleanupWatcher(state.watcherHandle, state.watcherStartPoll);
-        return;
       }
+      await fileManager.updateMeta(taskId, decision.patch);
+      cleanupWatcher(state.watcherHandle, state.watcherStartPoll);
+      if (decision.releaseSlot === 'complete') queueManager.complete(taskId);
+      else queueManager.fail(taskId);
+      return;
     } catch (e) {
       log.warn(`${LOG_PREFIX} catch 路径产物校验失败（已忽略）: ${e.message}`);
     }
@@ -816,11 +815,40 @@ async function runAnalysis(taskId, agentId) {
       failReason: '系统内部异常，请重试或联系管理员',
       failCategory: 'internal-error',
       completedAt: new Date().toISOString(),
-      duration: Math.round((Date.now() - startTime) / 1000)
+      duration
     });
     cleanupWatcher(state.watcherHandle, state.watcherStartPoll);
     queueManager.fail(taskId);
   }
+}
+
+/**
+ * 终态判定纯函数：根据产物校验结果决定任务应标 completed 还是保持 analyzing
+ * 抽取自 runAnalysis 正常路径与 catch 路径，消除两处「产物回查→completed」判定的漂移
+ *
+ * 不变量（需求 #5 no auto-fail）：永远不返回 status='failed'。
+ *   - 产物齐全 → completed，释放槽位用 complete
+ *   - 产物不齐 → 保持 analyzing，仅写诊断字段，释放槽位用 fail（用户决策放弃/重试）
+ *
+ * @param {object|null} outputCheck - fileManager.checkOutput() 的返回，可能 undefined（防御）
+ * @param {object} ctx - { completedAt, duration, failReason, failCategory }
+ * @returns {{terminal:'completed'|'analyzing', patch:object, releaseSlot:'complete'|'fail'}}
+ */
+function decideTerminalState(outputCheck, ctx = {}) {
+  const { completedAt, duration, failReason, failCategory } = ctx;
+  if (outputCheck && outputCheck.complete) {
+    return {
+      terminal: 'completed',
+      patch: { status: 'completed', completedAt, duration, failReason: null },
+      releaseSlot: 'complete'
+    };
+  }
+  // 产物不齐：保持 analyzing，绝不写 status='failed'
+  return {
+    terminal: 'analyzing',
+    patch: { failReason, failCategory, completedAt, duration },
+    releaseSlot: 'fail'
+  };
 }
 
 /**
@@ -889,5 +917,6 @@ module.exports = {
   hasTimeoutCommand,
   waitForOutput,
   waitForOutputWithWatcher,
-  safeRunAnalysis
+  safeRunAnalysis,
+  decideTerminalState
 };

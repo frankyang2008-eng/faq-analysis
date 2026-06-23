@@ -1294,4 +1294,115 @@ describe('OpenClawRunner', () => {
       }));
     });
   });
+
+  // ============================================================
+  // decideTerminalState（纯函数，no-auto-fail 不变量守护）
+  // ============================================================
+  describe('decideTerminalState()', () => {
+    test('产物齐全 → terminal=completed，patch 含 status=completed，releaseSlot=complete', () => {
+      openclawRunner = require('../../src/services/openclawRunner');
+      const decision = openclawRunner.decideTerminalState(
+        { complete: true, files: ['revised-faq.md'], missing: [] },
+        { completedAt: '2026-01-01T00:00:00.000Z', duration: 120, failReason: 'x', failCategory: 'y' }
+      );
+      expect(decision.terminal).toBe('completed');
+      expect(decision.patch.status).toBe('completed');
+      expect(decision.patch.failReason).toBeNull();
+      expect(decision.releaseSlot).toBe('complete');
+    });
+
+    test('产物不齐 → terminal=analyzing，patch 不含 status=completed，releaseSlot=fail', () => {
+      openclawRunner = require('../../src/services/openclawRunner');
+      const decision = openclawRunner.decideTerminalState(
+        { complete: false, files: [], missing: ['revised-faq.md'] },
+        { completedAt: '2026-01-01T00:00:00.000Z', duration: 120, failReason: '系统内部异常', failCategory: 'internal-error' }
+      );
+      expect(decision.terminal).toBe('analyzing');
+      expect(decision.patch.status).toBeUndefined();
+      expect(decision.patch.failReason).toBe('系统内部异常');
+      expect(decision.patch.failCategory).toBe('internal-error');
+      expect(decision.releaseSlot).toBe('fail');
+    });
+
+    test('no-auto-fail 不变量：绝不返回 status=failed', () => {
+      openclawRunner = require('../../src/services/openclawRunner');
+      const decision = openclawRunner.decideTerminalState(
+        { complete: false, files: [], missing: ['x'] },
+        { failReason: 'r', failCategory: 'c' }
+      );
+      expect(decision.patch.status).not.toBe('failed');
+      expect(decision.patch.status).toBeUndefined();
+    });
+
+    test('outputCheck 为 null/undefined 时按产物不齐处理（防御）', () => {
+      openclawRunner = require('../../src/services/openclawRunner');
+      const d1 = openclawRunner.decideTerminalState(null, { failReason: 'r', failCategory: 'c' });
+      const d2 = openclawRunner.decideTerminalState(undefined, { failReason: 'r', failCategory: 'c' });
+      expect(d1.terminal).toBe('analyzing');
+      expect(d2.terminal).toBe('analyzing');
+      expect(d1.releaseSlot).toBe('fail');
+    });
+
+    test('ctx 缺省时不抛错（兜底默认值）', () => {
+      openclawRunner = require('../../src/services/openclawRunner');
+      expect(() => openclawRunner.decideTerminalState({ complete: true })).not.toThrow();
+      const d = openclawRunner.decideTerminalState({ complete: true });
+      expect(d.terminal).toBe('completed');
+      expect(d.patch.status).toBe('completed');
+    });
+  });
+
+  // ============================================================
+  // runAnalysis catch 路径 — 产物齐全时按 completed 处理（catch-completed 分支）
+  // 此前该分支无显式覆盖，抽取 decideTerminalState 后补齐
+  // ============================================================
+  describe('runAnalysis() catch-completed 分支', () => {
+    test('catch 触发但产物已齐全 → 标 completed（业务优先于代码异常）', async () => {
+      // spawn 正常返回 status:ok，但在 _waitForAndVerifyOutput 阶段（checkOutput 第一次调用）
+      // 抛错进入外层 catch；catch 路径回查 checkOutput（第二次调用）返回 complete:true
+      // 模拟「代码异常但产物实际已落盘」的业务真相
+      const spawnMock = mockSpawn((cmd, args, opts, child) => {
+        const stdout = JSON.stringify({
+          status: 'ok',
+          result: { finalAssistantVisibleText: '分析完成' }
+        });
+        child.stdout.emit('data', Buffer.from(stdout));
+        child.emit('close', 0, null);
+      });
+
+      jest.doMock('child_process', () => ({
+        ...jest.requireActual('child_process'),
+        spawn: spawnMock,
+        execFileSync: jest.requireActual('child_process').execFileSync
+      }));
+
+      openclawRunner = require('../../src/services/openclawRunner');
+      const fileManager = require('../../src/services/fileManager');
+
+      const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+      const taskId = `task-${today}-043`;
+      fileManager.createTask(taskId, 'orig.md', 'faq.md');
+
+      // 第一次 checkOutput（正常路径）抛错 → 进外层 catch
+      // 第二次 checkOutput（catch 回查）返回 complete:true → catch-completed
+      const spy = jest.spyOn(fileManager, 'checkOutput')
+        .mockImplementationOnce(async () => { throw new Error('checkOutput boom'); })
+        .mockResolvedValue({
+          complete: true,
+          hasOutput: true,
+          files: ['revised-faq.md', 'analysis-report.md', 'score-summary.json'],
+          missing: []
+        });
+
+      try {
+        await openclawRunner.runAnalysis(taskId, 'test-agent');
+        const meta = await fileManager.getMeta(taskId);
+        // catch-completed：业务真相优先，标 completed 而非 analyzing
+        expect(meta.status).toBe('completed');
+        expect(meta.failReason).toBeNull();
+      } finally {
+        spy.mockRestore();
+      }
+    }, 30000);
+  });
 });
