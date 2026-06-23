@@ -6,6 +6,7 @@ const config = require('./utils/config');
 const { apiKeyAuth, assertApiKeyConfigured } = require('./middleware/auth');
 const queueManager = require('./services/queueManager');
 const fileManager = require('./services/fileManager');
+const { classifyTaskForRestore } = require('./services/restoreClassifier');
 const log = require('./utils/logger').createLogger('server');
 
 const app = express();
@@ -202,39 +203,36 @@ async function restoreQueue() {
     const incompleteTasks = [];
 
     for (const task of tasks) {
-      if (task.status === 'queued') {
+      // analyzing 状态需要先查产物；queued 状态分类器不读 outputCheck
+      const outputCheck = task.status === 'analyzing'
+        ? await fileManager.checkOutput(task.id)
+        : null;
+      const decision = classifyTaskForRestore(task, outputCheck, {
+        completedAt: new Date().toISOString()
+      });
+
+      if (decision.action === 'reenqueue') {
         queuedTasks.push({
           taskId: task.id,
           agentId: task.agentId,
           enqueuedAt: task.queuedAt || task.createdAt
         });
-      } else if (task.status === 'analyzing') {
-        const output = await fileManager.checkOutput(task.id);
-        if (output.complete) {
-          await fileManager.updateMeta(task.id, {
-            status: 'completed',
-            completedAt: new Date().toISOString()
-          });
-          log.info(`[Server] 重启恢复: 任务 ${task.id} 已有完整输出，标记为 completed`);
-          // 产物完整已标 completed，不再加入 analyzingTasks，避免占用并发槽位
-        } else {
-          const reason = output.hasOutput
-            ? `服务重启，agent 进程已终止，产物不完整（缺 ${output.missing.join(', ')}），请用户决定是否放弃或重试`
-            : '服务重启，agent 进程已终止，请用户决定是否放弃或重试';
-          await fileManager.updateMeta(task.id, {
-            failReason: reason,
-            failCategory: 'restart-recovery'
-          });
-          log.info(`[Server] 重启恢复: 任务 ${task.id} ${output.hasOutput ? '产物不完整' : '无输出'}，保持 analyzing 等待用户决策`);
-          // 产物不完整：保持 analyzing 状态，占用槽位等待用户决策（放弃后释放）
-          analyzingTasks.push({
-            taskId: task.id,
-            agentId: task.agentId,
-            startedAt: task.triggeredAt || task.createdAt
-          });
-          // 记录待延迟复查的任务（OpenClaw Gateway 续跑可能稍后补齐产物）
-          incompleteTasks.push(task.id);
-        }
+      } else if (decision.action === 'complete') {
+        await fileManager.updateMeta(task.id, decision.patch);
+        log.info(`[Server] 重启恢复: 任务 ${task.id} 已有完整输出，标记为 completed`);
+        // 产物完整已标 completed，不再加入 analyzingTasks，避免占用并发槽位
+      } else { // hold：保持 analyzing，写诊断字段，等待用户决策
+        await fileManager.updateMeta(task.id, decision.patch);
+        const hasOutput = outputCheck && outputCheck.hasOutput;
+        log.info(`[Server] 重启恢复: 任务 ${task.id} ${hasOutput ? '产物不完整' : '无输出'}，保持 analyzing 等待用户决策`);
+        // 产物不完整：保持 analyzing 状态，占用槽位等待用户决策（放弃后释放）
+        analyzingTasks.push({
+          taskId: task.id,
+          agentId: task.agentId,
+          startedAt: task.triggeredAt || task.createdAt
+        });
+        // 记录待延迟复查的任务（OpenClaw Gateway 续跑可能稍后补齐产物）
+        if (decision.incomplete) incompleteTasks.push(task.id);
       }
     }
 
