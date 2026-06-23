@@ -6,10 +6,18 @@ let tempDir;
 let configDir;
 let configManager;
 
+let _prevOpenclawEnv;
+
 beforeEach(() => {
   tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'faq-cfg-test-'));
   configDir = path.join(tempDir, 'config');
   fs.mkdirSync(configDir, { recursive: true });
+
+  // 隔离本机真实 ~/.openclaw/openclaw.json：指向不存在的路径，
+  // 让 _getRegisteredOpenClawAgentIds 返回 null 跳过注册校验、
+  // _syncToOpenclawJson access 失败跳过同步（drift 测试块自行覆盖此 env）
+  _prevOpenclawEnv = process.env.OPENCLAW_CONFIG_FILE;
+  process.env.OPENCLAW_CONFIG_FILE = path.join(tempDir, 'nonexistent-openclaw.json');
   
   // Create test config
   const config = {
@@ -61,6 +69,12 @@ afterEach(() => {
   const lockFile = path.join(configDir, 'agents.json.lock');
   if (fs.existsSync(lockFile)) {
     fs.unlinkSync(lockFile);
+  }
+  // 还原 OPENCLAW_CONFIG_FILE（drift 测试块会临时覆盖，自身 afterEach 已 delete）
+  if (_prevOpenclawEnv === undefined) {
+    delete process.env.OPENCLAW_CONFIG_FILE;
+  } else {
+    process.env.OPENCLAW_CONFIG_FILE = _prevOpenclawEnv;
   }
 });
 

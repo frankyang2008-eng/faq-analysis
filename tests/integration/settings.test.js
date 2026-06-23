@@ -7,13 +7,20 @@ let app;
 let tempDir;
 let configDir;
 let originalConfigContent;
+let _prevOpenclawEnv;
 
 beforeAll(() => {
   tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'faq-settings-int-'));
   configDir = path.join(__dirname, '../../config');
   process.env.DATA_DIR = tempDir;
   process.env.API_KEY = 'test-api-key-12345';
-  
+
+  // 隔离本机真实 ~/.openclaw/openclaw.json：指向不存在的路径，
+  // 让 configManager 注册校验跳过、_syncToOpenclawJson 跳过同步。
+  // 必须在 require('../../src/server') 之前设置（configManager 模块加载时固化 OPENCLAW_JSON）
+  _prevOpenclawEnv = process.env.OPENCLAW_CONFIG_FILE;
+  process.env.OPENCLAW_CONFIG_FILE = path.join(tempDir, 'nonexistent-openclaw.json');
+
   // Ensure config exists and backup original
   if (!fs.existsSync(configDir)) {
     fs.mkdirSync(configDir, { recursive: true });
@@ -39,6 +46,12 @@ afterAll(() => {
   }
   if (tempDir && fs.existsSync(tempDir)) {
     fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+  // 还原 OPENCLAW_CONFIG_FILE
+  if (_prevOpenclawEnv === undefined) {
+    delete process.env.OPENCLAW_CONFIG_FILE;
+  } else {
+    process.env.OPENCLAW_CONFIG_FILE = _prevOpenclawEnv;
   }
 });
 
