@@ -41,3 +41,9 @@ __pycache__/
 npm-debug.log*
 *.env.v2
 .gitignore.local
+
+# Agent orchestration runtime (OMC) — local session/notepad state, not source
+.omc/
+
+# Codebase-memory local knowledge-graph index — per-developer artifact
+.codebase-memory/
