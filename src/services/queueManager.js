@@ -12,6 +12,32 @@ class QueueManager extends EventEmitter {
     this.MAX_PER_AGENT = 1;
     this.MAX_QUEUE_PER_AGENT = 3;
     this._onEnqueue = null; // 持久化回调：server.js 注入
+    // 重入守卫：tryDispatch 期间触发的 complete/fail 推迟，避免 running Map 在 emit 期间被同步改写
+    this._dispatching = false;
+    this._pendingSlotOps = [];
+  }
+
+  /**
+   * 释放槽位操作的内部实现（complete/fail 共用）
+   * 调度期间被调用时，推入 _pendingSlotOps 延迟到 emit 返回后执行
+   */
+  _releaseSlot(taskId, op) {
+    if (this._dispatching) {
+      this._pendingSlotOps.push({ taskId, op });
+      return;
+    }
+    this._doReleaseSlot(taskId, op);
+  }
+
+  _doReleaseSlot(taskId, op) {
+    const entry = this.running.get(taskId);
+    if (!entry) {
+      log.info(`[QueueManager] ${op}: task ${taskId} not found in running map`);
+      return;
+    }
+    this.running.delete(taskId);
+    log.info(`[QueueManager] Task ${taskId} ${op === 'complete' ? 'completed' : 'failed'}. Running: ${this.running.size}, Queued: ${this.queue.length}`);
+    this.tryDispatch();
   }
 
   setPersistCallback(cb) {
@@ -64,43 +90,72 @@ class QueueManager extends EventEmitter {
       return toDispatch;
     }
 
-    // 追踪本次调度中已分配的 agentId（防止同一 agent 在单次调度中被重复分配）
-    const agentsBeingDispatched = new Set();
+    // 重入守卫：调度期间 complete/fail 触发的二级 tryDispatch 会被推迟，
+    // 避免 running Map 在 emit('dispatch') 监听器链中被同步改写
+    this._dispatching = true;
+    try {
+      // 追踪本次调度中已分配的 agentId（防止同一 agent 在单次调度中被重复分配）
+      const agentsBeingDispatched = new Set();
 
-    // 收集当前 running 中的 agentId
-    for (const entry of this.running.values()) {
-      agentsBeingDispatched.add(entry.agentId);
-    }
-
-    const remainingSlots = this.MAX_CONCURRENT - this.running.size;
-    const indicesToRemove = [];
-
-    for (let i = 0; i < this.queue.length && toDispatch.length < remainingSlots; i++) {
-      const task = this.queue[i];
-
-      // 该 agentId 是否已有任务在 running 中或本次调度中
-      if (agentsBeingDispatched.has(task.agentId)) {
-        continue;
+      // 收集当前 running 中的 agentId
+      for (const entry of this.running.values()) {
+        agentsBeingDispatched.add(entry.agentId);
       }
 
-      toDispatch.push({ taskId: task.taskId, agentId: task.agentId });
-      agentsBeingDispatched.add(task.agentId);
-      indicesToRemove.push(i);
-    }
+      const remainingSlots = this.MAX_CONCURRENT - this.running.size;
+      const indicesToRemove = [];
 
-    // 从 queue 中移除已调度的任务（倒序删除避免索引偏移）
-    for (let i = indicesToRemove.length - 1; i >= 0; i--) {
-      this.queue.splice(indicesToRemove[i], 1);
-    }
+      for (let i = 0; i < this.queue.length && toDispatch.length < remainingSlots; i++) {
+        const task = this.queue[i];
 
-    if (toDispatch.length > 0) {
-      log.info(`[QueueManager] tryDispatch: dispatching ${toDispatch.length} task(s): ${toDispatch.map(t => t.taskId).join(', ')}`);
-      this.emit('dispatch', toDispatch);
-    } else {
-      log.info(`[QueueManager] tryDispatch: no tasks ready to dispatch. running=${this.running.size}, queued=${this.queue.length}`);
+        // 该 agentId 是否已有任务在 running 中或本次调度中
+        if (agentsBeingDispatched.has(task.agentId)) {
+          continue;
+        }
+
+        toDispatch.push({ taskId: task.taskId, agentId: task.agentId });
+        agentsBeingDispatched.add(task.agentId);
+        indicesToRemove.push(i);
+      }
+
+      // 从 queue 中移除已调度的任务（倒序删除避免索引偏移）
+      for (let i = indicesToRemove.length - 1; i >= 0; i--) {
+        this.queue.splice(indicesToRemove[i], 1);
+      }
+
+      if (toDispatch.length > 0) {
+        log.info(`[QueueManager] tryDispatch: dispatching ${toDispatch.length} task(s): ${toDispatch.map(t => t.taskId).join(', ')}`);
+        this.emit('dispatch', toDispatch);
+      } else {
+        log.info(`[QueueManager] tryDispatch: no tasks ready to dispatch. running=${this.running.size}, queued=${this.queue.length}`);
+      }
+    } finally {
+      // 复位守卫；drain 调度期间累积的 complete/fail（同步循环，重查 running 保持 not-found 早退）
+      this._dispatching = false;
+      this._drainPendingSlotOps();
     }
 
     return toDispatch;
+  }
+
+  /**
+   * 排空调度期间累积的 complete/fail 操作
+   * drain 期间再置守卫，防止监听器链内嵌套触发造成二次延迟
+   */
+  _drainPendingSlotOps() {
+    if (this._pendingSlotOps.length === 0) return;
+    const ops = this._pendingSlotOps;
+    this._pendingSlotOps = [];
+    this._dispatching = true;
+    try {
+      for (const { taskId, op } of ops) {
+        this._doReleaseSlot(taskId, op);
+      }
+    } finally {
+      this._dispatching = false;
+      // drain 期间若又累积了新的延迟操作，继续排空
+      if (this._pendingSlotOps.length > 0) this._drainPendingSlotOps();
+    }
   }
 
   /**
@@ -114,30 +169,18 @@ class QueueManager extends EventEmitter {
 
   /**
    * 任务完成：从 running 移除，并触发调度
+   * 若在 tryDispatch 调度期间被调用，自动推迟到 emit 返回后执行（重入守卫）
    */
   complete(taskId) {
-    const entry = this.running.get(taskId);
-    if (!entry) {
-      log.info(`[QueueManager] complete: task ${taskId} not found in running map`);
-      return;
-    }
-    this.running.delete(taskId);
-    log.info(`[QueueManager] Task ${taskId} completed. Running: ${this.running.size}, Queued: ${this.queue.length}`);
-    this.tryDispatch();
+    this._releaseSlot(taskId, 'complete');
   }
 
   /**
    * 任务失败：从 running 移除，并触发调度
+   * 若在 tryDispatch 调度期间被调用，自动推迟到 emit 返回后执行（重入守卫）
    */
   fail(taskId) {
-    const entry = this.running.get(taskId);
-    if (!entry) {
-      log.info(`[QueueManager] fail: task ${taskId} not found in running map`);
-      return;
-    }
-    this.running.delete(taskId);
-    log.info(`[QueueManager] Task ${taskId} failed. Running: ${this.running.size}, Queued: ${this.queue.length}`);
-    this.tryDispatch();
+    this._releaseSlot(taskId, 'fail');
   }
 
   /**

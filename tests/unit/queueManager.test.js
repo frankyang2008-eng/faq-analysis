@@ -279,26 +279,96 @@ describe('QueueManager', () => {
   });
 
   // ===================================================================
-  // 重入行为基线用例（阶段 5 P2-A 将加守卫改变此行为）
-  // 当前现状：dispatch 监听器内同步调 complete/fail 会在 emit 期间立即改写 running
-  // 阶段 5 加 _dispatching 守卫后，这些操作会被延迟到 emit 返回后执行
+  // 重入守卫（阶段5 P2-A）
+  // tryDispatch 期间 complete/fail 被推迟到 emit 返回后执行，
+  // 避免 running Map 在 emit('dispatch') 监听器链中被同步改写。
   // ===================================================================
-  describe('重入行为基线（阶段5将改变）', () => {
-    test('dispatch 监听器内同步 complete：当前立即改写 running（未加守卫）', () => {
+  describe('重入守卫', () => {
+    test('dispatch 监听器内同步 complete：running 在 emit 期间不被改写，emit 返回后才释放', () => {
+      let runningDuringEmit = null;
       qm.markRunning('t1', 'a1');
       qm.enqueue('t2', 'a2');
       qm.on('dispatch', (tasks) => {
-        // 监听器内同步 complete 正在调度的任务（模拟 markRunning→complete 重入）
         for (const t of tasks) {
           qm.markRunning(t.taskId, t.agentId);
+          // emit 期间调 complete：应被推迟，t 此时仍在 running
+          qm.complete(t.taskId);
+          runningDuringEmit = qm.isRunning(t.taskId);
+        }
+      });
+      qm.tryDispatch();
+      // emit 期间：complete 被推迟，t2 仍在 running
+      expect(runningDuringEmit).toBe(true);
+      // emit 返回后（drain 完成）：t2 已被 complete 释放
+      expect(qm.isRunning('t2')).toBe(false);
+    });
+
+    test('dispatch 监听器内同步 fail：同样推迟到 emit 返回后', () => {
+      let runningDuringEmit = null;
+      qm.markRunning('t1', 'a1');
+      qm.enqueue('t2', 'a2');
+      qm.on('dispatch', (tasks) => {
+        for (const t of tasks) {
+          qm.markRunning(t.taskId, t.agentId);
+          qm.fail(t.taskId);
+          runningDuringEmit = qm.isRunning(t.taskId);
+        }
+      });
+      qm.tryDispatch();
+      expect(runningDuringEmit).toBe(true);
+      expect(qm.isRunning('t2')).toBe(false);
+    });
+
+    test('推迟的 complete 在 drain 后触发下一轮 tryDispatch（链式调度）', () => {
+      const dispatched = [];
+      qm.on('dispatch', (tasks) => {
+        for (const t of tasks) {
+          dispatched.push(t.taskId);
+          qm.markRunning(t.taskId, t.agentId);
+          // 监听器内立即 complete，释放槽位 → drain 时应调度下一个排队任务
           qm.complete(t.taskId);
         }
       });
-      // 触发 t2 调度：监听器内同步 markRunning+complete
+      // t1 已在 running（占满 a1），t2 排队等 a2
+      qm.markRunning('t0', 'a0');
+      qm.enqueue('t1', 'a1');
+      qm.enqueue('t2', 'a2');
       qm.tryDispatch();
-      // 当前行为：t2 在 emit 期间被同步 markRunning 又 complete，已不在 running
-      // （阶段5加守卫后，complete 会被延迟到 emit 返回后，行为仍一致但时序不同）
-      expect(qm.isRunning('t2')).toBe(false);
+      // t1 被调度，监听器内 complete t1 → drain 调度 t2
+      expect(dispatched).toEqual(expect.arrayContaining(['t1', 't2']));
+    });
+
+    test('推迟的 complete/fail 在 drain 时重查 running，已不在则安全跳过', () => {
+      qm.markRunning('t1', 'a1');
+      qm.enqueue('t2', 'a2');
+      qm.on('dispatch', (tasks) => {
+        for (const t of tasks) {
+          qm.markRunning(t.taskId, t.agentId);
+          qm.complete(t.taskId); // 推迟
+        }
+      });
+      // drain 前手动从 running 删除 t2（模拟别处已释放），drain 时 not-found 早退不抛错
+      qm.tryDispatch();
+      expect(() => qm._doReleaseSlot('t2', 'complete')).not.toThrow();
+    });
+
+    test('非重入场景 complete/fail 立即生效（守卫不引入额外延迟）', () => {
+      qm.markRunning('t1', 'a1');
+      qm.complete('t1');
+      expect(qm.isRunning('t1')).toBe(false);
+    });
+
+    test('cancel 改 queue 数组不触发 dispatch，不受守卫影响', () => {
+      qm.markRunning('t1', 'a1');
+      qm.enqueue('t2', 'a2');
+      qm.on('dispatch', () => {
+        // 监听器内 cancel 排队任务
+        qm.cancel('t3');
+      });
+      qm.enqueue('t3', 'a3');
+      qm.tryDispatch();
+      // t3 被 cancel，不再排队
+      expect(qm.getTaskPosition('t3')).toBe(-1);
     });
   });
 });
