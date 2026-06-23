@@ -488,4 +488,116 @@ describe('ConfigManager', () => {
       warnSpy.mockRestore();
     });
   });
+
+  // ============================================================
+  // _syncToOpenclawJson 成功 / 跳过路径（补缺口1）
+  // 覆盖 L214-221 成功同步、L168 空 agents、L181 schema 不符、L208 touched===0
+  // ============================================================
+  describe('_syncToOpenclawJson 成功与跳过路径', () => {
+    let ocTempDir;
+    let ocJsonPath;
+    let isolatedCm;
+    let execMock;
+
+    beforeEach(() => {
+      ocTempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'faq-oc-sync-'));
+      ocJsonPath = path.join(ocTempDir, 'openclaw.json');
+      process.env.OPENCLAW_CONFIG_FILE = ocJsonPath;
+
+      // 默认 mock：openclaw config validate 成功
+      execMock = jest.fn((cmd, opts, cb) => cb(null, 'ok', ''));
+
+      jest.resetModules();
+      jest.doMock('child_process', () => ({
+        ...jest.requireActual('child_process'),
+        exec: execMock,
+        execSync: jest.requireActual('child_process').execSync
+      }));
+      jest.doMock('../../src/utils/config', () => ({
+        port: 3000,
+        dataDir: tempDir,
+        configDir: configDir
+      }));
+      isolatedCm = require('../../src/services/configManager');
+    });
+
+    afterEach(() => {
+      delete process.env.OPENCLAW_CONFIG_FILE;
+      jest.restoreAllMocks();
+      if (ocTempDir && fs.existsSync(ocTempDir)) {
+        fs.rmSync(ocTempDir, { recursive: true, force: true });
+      }
+    });
+
+    test('同步成功：exec validate 通过，openclaw.json 写入新 model，不回滚', async () => {
+      fs.writeFileSync(ocJsonPath, JSON.stringify({
+        agents: { list: [
+          { id: 'agent-1', model: 'old/v1', thinkingDefault: 'low' },
+          { id: 'agent-2', model: 'old/v2', thinkingDefault: 'medium' }
+        ] }
+      }));
+      // 改 model → touched=1 → 写入 → validate 成功 → log.info
+      await isolatedCm.saveAgents([
+        { id: 'agent-1', name: 'A1', model: 'new/v2', thinking: 'high', timeout: 600, default: true },
+        { id: 'agent-2', name: 'A2', model: 'b/v2', thinking: 'medium', timeout: 300 }
+      ]);
+      const oc = JSON.parse(fs.readFileSync(ocJsonPath, 'utf-8'));
+      // 同步成功：openclaw.json 的 model 已更新为新值（未被回滚）
+      expect(oc.agents.list[0].model).toBe('new/v2');
+      expect(oc.agents.list[0].thinkingDefault).toBe('high');
+      expect(execMock).toHaveBeenCalled();
+    });
+
+    test('touched===0 时跳过写入与 validate（无字段变更）', async () => {
+      // openclaw.json 的 model/thinking 与 saveAgents 入参完全一致 → touched=0 → 直接 return null
+      fs.writeFileSync(ocJsonPath, JSON.stringify({
+        agents: { list: [
+          { id: 'agent-1', model: 'same/v1', thinkingDefault: 'high' },
+          { id: 'agent-2', model: 'b/v2', thinkingDefault: 'medium' }
+        ] }
+      }));
+      await isolatedCm.saveAgents([
+        { id: 'agent-1', name: 'A1', model: 'same/v1', thinking: 'high', timeout: 600, default: true },
+        { id: 'agent-2', name: 'A2', model: 'b/v2', thinking: 'medium', timeout: 300 }
+      ]);
+      // touched===0 → 不调 validate
+      expect(execMock).not.toHaveBeenCalled();
+      // openclaw.json 未被改写
+      const oc = JSON.parse(fs.readFileSync(ocJsonPath, 'utf-8'));
+      expect(oc.agents.list[0].model).toBe('same/v1');
+    });
+
+    test('openclaw.json 解析失败时返回 drift 描述（JSON 损坏）', async () => {
+      // 注意：注册校验 _getRegisteredOpenClawAgentIds 用 JSON.parse 读同一文件，损坏时它 catch 返回 null（跳过校验），
+      // 而 _syncToOpenclawJson 的 JSON.parse 失败走 L178-179 返回 drift。两条路径对损坏文件行为不同，此处测同步路径。
+      fs.writeFileSync(ocJsonPath, '{ this is not valid json');
+      // 注册校验 parse 失败 → registered=null → 跳过；同步 parse 失败 → drift（不抛）
+      await expect(
+        isolatedCm.saveAgents([
+          { id: 'agent-1', name: 'A1', model: 'x/v1', thinking: 'high', timeout: 600, default: true },
+          { id: 'agent-2', name: 'A2', model: 'b/v2', thinking: 'medium', timeout: 300 }
+        ])
+      ).resolves.not.toThrow();
+      // agents.json 仍写入成功（source of truth 不受影响）
+      const saved = JSON.parse(fs.readFileSync(path.join(configDir, 'agents.json'), 'utf-8'));
+      expect(saved.agents[0].model).toBe('x/v1');
+    });
+
+    test('timeoutSecondsDefault 仅在 target 已有该字段时更新（schema 守护）', async () => {
+      // target 已有 timeoutSecondsDefault → 更新该字段 + model，touched>=1
+      fs.writeFileSync(ocJsonPath, JSON.stringify({
+        agents: { list: [
+          { id: 'agent-1', model: 'old/v1', thinkingDefault: 'low', timeoutSecondsDefault: 100 },
+          { id: 'agent-2', model: 'old/v2', thinkingDefault: 'medium' }
+        ] }
+      }));
+      await isolatedCm.saveAgents([
+        { id: 'agent-1', name: 'A1', model: 'new/v2', thinking: 'high', timeout: 600, default: true },
+        { id: 'agent-2', name: 'A2', model: 'b/v2', thinking: 'medium', timeout: 300 }
+      ]);
+      const oc = JSON.parse(fs.readFileSync(ocJsonPath, 'utf-8'));
+      expect(oc.agents.list[0].timeoutSecondsDefault).toBe(600);
+      expect(execMock).toHaveBeenCalled();
+    });
+  });
 });

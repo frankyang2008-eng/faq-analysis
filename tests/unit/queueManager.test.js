@@ -370,5 +370,64 @@ describe('QueueManager', () => {
       // t3 被 cancel，不再排队
       expect(qm.getTaskPosition('t3')).toBe(-1);
     });
+
+    // ===================================================================
+    // 嵌套 drain（补缺口2）：drain 处理推迟 op 时，其 _doReleaseSlot → tryDispatch
+    // 又调度出新任务，监听器对新任务 complete 产生新 pending op，
+    // 外层 drain 循环结束后 L157 检测到非空 → 递归 _drainPendingSlotOps 再排空。
+    // ===================================================================
+    test('drain 期间产生新 pending op 时递归排空，最终 running 全释放', () => {
+      const dispatched = [];
+      qm.on('dispatch', (tasks) => {
+        for (const t of tasks) {
+          dispatched.push(t.taskId);
+          qm.markRunning(t.taskId, t.agentId);
+          // 监听器内立即 complete：调度期间被推迟到 pending
+          qm.complete(t.taskId);
+        }
+      });
+
+      // 占满 a0，排队 t1(a1)、t2(a2)
+      qm.markRunning('t0', 'a0');
+      qm.enqueue('t1', 'a1');
+      qm.enqueue('t2', 'a2');
+
+      qm.tryDispatch();
+      // tryDispatch 调度 t1+t2，监听器内 complete 被推迟 → finally drain
+      // drain 处理 t1: _doReleaseSlot → tryDispatch（无新任务）→ 其 drain 处理 t2
+      // 最终所有推迟 op 排空，running 中无 t1/t2
+      expect(dispatched).toEqual(expect.arrayContaining(['t1', 't2']));
+      expect(qm.isRunning('t1')).toBe(false);
+      expect(qm.isRunning('t2')).toBe(false);
+      // pending 已清空
+      expect(qm._pendingSlotOps).toEqual([]);
+    });
+
+    test('drain 期间调度出排队任务并产生新 pending，递归 drain 完成链式调度', () => {
+      const dispatched = [];
+      qm.on('dispatch', (tasks) => {
+        for (const t of tasks) {
+          dispatched.push(t.taskId);
+          qm.markRunning(t.taskId, t.agentId);
+          // 立即 complete 推迟，释放槽位 → 触发后续排队任务被调度
+          qm.complete(t.taskId);
+        }
+      });
+
+      // t0 占 a0；t1(a1)、t2(a1) 同 agent 只能串行；t3(a2)
+      // MAX_CONCURRENT=3：t0+t1+t3 首轮调度，t2 等 t1 释放
+      qm.markRunning('t0', 'a0');
+      qm.enqueue('t1', 'a1');
+      qm.enqueue('t2', 'a1'); // 同 a1，t1 释放后才有机会
+      qm.enqueue('t3', 'a2');
+
+      qm.tryDispatch();
+      // 首轮调度 t1、t3（t2 因 a1 已占被跳过）；监听器 complete t1/t3 推迟
+      // drain 处理 t1 释放 a1 → tryDispatch 调度 t2 → 监听器 complete t2 推迟（新 pending）
+      // 外层 drain 结束 L157 检测到 t2 的 pending → 递归 drain 排空
+      expect(dispatched).toEqual(expect.arrayContaining(['t1', 't3', 't2']));
+      expect(qm._pendingSlotOps).toEqual([]);
+      expect(qm.getQueueStatus().stats.totalQueued).toBe(0);
+    });
   });
 });
