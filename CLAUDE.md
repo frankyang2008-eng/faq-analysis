@@ -35,7 +35,7 @@ API_KEY=... docker compose -f docker-compose.v2.yml up -d --build
 - **MAX_PER_AGENT=1** (an agent runs at most 1 task at a time)
 - **MAX_QUEUE_PER_AGENT=3** (running + queued per agent)
 
-Flow: `trigger.js` calls `queueManager.enqueue()` → `tryDispatch()` picks FIFO tasks respecting per-agent limits → emits `'dispatch'` → `openclawRunner.js` listens and runs each via `safeRunAnalysis()`. State machine: `pending → queued → analyzing → completed` (failure paths keep `analyzing` and surface `failCategory`/`failReason` — see "no auto-fail" below).
+Flow: `trigger.js` calls `queueManager.enqueue()` → `tryDispatch()` picks FIFO tasks respecting per-agent limits → emits `'dispatch'` → `openclawRunner.js` listens and runs each via `safeRunAnalysis()`. State machine: `pending → queued → analyzing → completed` (runtime failure paths keep `analyzing` and surface `failCategory`/`failReason` — see "no auto-fail" below; restart-recovery of orphan `analyzing` tasks marks them `failed` — see the restart-recovery exception).
 
 ### Persistence & restart recovery
 There is **no database**. All task state lives as `meta.json` files on disk under `DATA_DIR` (default `data/tasks/<taskId>/`). `fileManager.js` is the single owner of disk I/O for tasks. On startup `server.js#restoreQueue()`:
@@ -50,6 +50,8 @@ There is **no database**. All task state lives as `meta.json` files on disk unde
 
 ### The "no auto-fail" design (important)
 Per "需求 #5" threaded through `openclawRunner.js`: when the CLI exits non-zero, JSON parse fails, the agent returns `status≠ok`, or polling times out, the service does **not** set `status='failed'`. It releases the concurrency slot (`queueManager.fail(taskId)`) but leaves `status='analyzing'` and writes diagnostic fields (`failReason`, `failCategory`, `runtimeFailed`, `runtimeExitedAt`). The user decides whether to abort or retry. The top-level `safeRunAnalysis()` wrapper guarantees `runAnalysis` never rejects (avoids `unhandledRejection` → `process.exit(1)`). A catch-path safety net re-checks outputs and will mark `completed` if products are actually present — business truth wins over code exceptions.
+
+**Restart-recovery exception (2026-06-24):** no-auto-fail protects the *runtime* case where the agent *might still be running*. On restart recovery (`server.js#restoreQueue` → `restoreClassifier.js`), the openclaw agent process is **definitively terminated** (container restart kills all children), so the "uncertain" precondition no longer holds. An `analyzing` task with incomplete/missing output is therefore marked `status='failed'` with `failCategory='restart-recovery'` and its slot released — it is **not** held as `analyzing`. This avoids orphan tasks permanently occupying concurrency slots (slot deadlock) and the frontend showing a misleading "分析中..." spinner. The 5-min `startAnalyzingScan` still auto-completes any `analyzing` task whose products later land (Gateway resume scenario). This exception is scoped to restart recovery only; the runtime `decideTerminalState` path in `openclawRunner.js` is unchanged.
 
 ### OpenClaw execution (`openclawRunner.js`)
 - `buildCommand()` assembles `openclaw agent --agent <id> --session-key <unique> --model ... --message '/skill <skillName> --task-dir <dir>'`. A fresh `sessionKey` (`faq:<taskId>:<ts>-<uuid>`) is generated **every run** — OpenClaw resumes vs creates purely by session-key value, so reusing a key would resume stale context.

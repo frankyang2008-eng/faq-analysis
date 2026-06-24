@@ -199,8 +199,8 @@ async function restoreQueue() {
     const tasks = await fileManager.listTasks();
     const queuedTasks = [];
     const analyzingTasks = [];
-    // 记录产物不完整的任务，供延迟复查（方案A）
-    const incompleteTasks = [];
+    // 重启恢复判 failed 的任务（agent 进程已终止 + 产物不齐），记录用于日志汇总
+    const failedTasks = [];
 
     for (const task of tasks) {
       // analyzing 状态需要先查产物；queued 状态分类器不读 outputCheck
@@ -221,18 +221,12 @@ async function restoreQueue() {
         await fileManager.updateMeta(task.id, decision.patch);
         log.info(`[Server] 重启恢复: 任务 ${task.id} 已有完整输出，标记为 completed`);
         // 产物完整已标 completed，不再加入 analyzingTasks，避免占用并发槽位
-      } else { // hold：保持 analyzing，写诊断字段，等待用户决策
+      } else { // fail：重启恢复时 agent 进程已确定终止，产物不齐即标 failed 释放槽位（no-auto-fail 重启例外）
         await fileManager.updateMeta(task.id, decision.patch);
         const hasOutput = outputCheck && outputCheck.hasOutput;
-        log.info(`[Server] 重启恢复: 任务 ${task.id} ${hasOutput ? '产物不完整' : '无输出'}，保持 analyzing 等待用户决策`);
-        // 产物不完整：保持 analyzing 状态，占用槽位等待用户决策（放弃后释放）
-        analyzingTasks.push({
-          taskId: task.id,
-          agentId: task.agentId,
-          startedAt: task.triggeredAt || task.createdAt
-        });
-        // 记录待延迟复查的任务（OpenClaw Gateway 续跑可能稍后补齐产物）
-        if (decision.incomplete) incompleteTasks.push(task.id);
+        log.info(`[Server] 重启恢复: 任务 ${task.id} ${hasOutput ? '产物不完整' : '无输出'}，agent 进程已终止，标记为 failed`);
+        // 标 failed 后不进 analyzingTasks（不占并发槽位），槽位由下方统一释放
+        failedTasks.push(task.id);
       }
     }
 
@@ -245,33 +239,10 @@ async function restoreQueue() {
       queueManager.tryDispatch();
     }
 
-    // 方案A：延迟复查产物不完整的任务
-    // OpenClaw Gateway 重启后会续跑未完成的 agent 会话，可能在 60-120 秒内补齐产物
-    // 延迟 90 秒后复查，产物齐全则自动标 completed 并释放槽位
-    if (incompleteTasks.length > 0) {
-      log.info(`[Server] 延迟复查: ${incompleteTasks.length} 个产物不完整任务将在 90 秒后复查`);
-      setTimeout(async () => {
-        for (const taskId of incompleteTasks) {
-          try {
-            const recheck = await fileManager.checkOutput(taskId);
-            if (recheck.complete) {
-              const meta = await fileManager.getMeta(taskId);
-              if (meta && meta.status === 'analyzing') {
-                await fileManager.updateMeta(taskId, {
-                  status: 'completed',
-                  completedAt: new Date().toISOString(),
-                  failReason: null,
-                  failCategory: null
-                });
-                queueManager.fail(taskId); // 释放并发槽位
-                log.info(`[Server] 延迟复查: 任务 ${taskId} 产物已补齐，标记为 completed`);
-              }
-            }
-          } catch (e) {
-            log.warn(`[Server] 延迟复查: 任务 ${taskId} 复查失败（已忽略）: ${e.message}`);
-          }
-        }
-      }, 90 * 1000);
+    // 重启恢复判 failed 的任务：已标 failed，无需占用 running Map 槽位（未进 analyzingTasks），
+    // 此处无需额外释放——它们从未被 restore() 放入 running Map。
+    if (failedTasks.length > 0) {
+      log.info(`[Server] 重启恢复: ${failedTasks.length} 个产物不完整/无输出任务已标记为 failed`);
     }
   } catch (err) {
     log.error('[Server] 队列恢复失败:', err.message);
