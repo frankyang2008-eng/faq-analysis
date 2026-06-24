@@ -238,6 +238,104 @@ describe('TrajectoryWatcher', () => {
         done();
       });
     });
+
+    // ===================================================================
+    // setImmediate 时序契约（补缺口4）
+    // watch() 在文件已存在时，首次消化历史必须推迟到 setImmediate 内（L304-314），
+    // 否则同步 processChunk 会在调用方 .on() 之前 emit，listener 收不到事件。
+    // ===================================================================
+
+    test('setImmediate 契约：watch() 返回的同步段内不 emit，terminal 在下一 tick 后触发', (done) => {
+      const file = path.join(tempDir, 'immediate-contract.jsonl');
+      fs.writeFileSync(file, JSON.stringify({
+        type: 'session.ended', ts: 't1', sessionKey: 'k1', data: { status: 'success' }
+      }) + '\n');
+
+      let finished = false;
+      let syncCheckpointPassed = false;
+      const w = trajectoryWatcher.watch({ trajectoryPath: file, taskId: 'task-imm', maxWatchMs: 5000 });
+      const safety = setTimeout(() => {
+        if (finished) return;
+        finished = true;
+        w.close('test-timeout');
+        done(new Error('terminal 未在 3s 内触发'));
+      }, 3000);
+      w.on('terminal', (t) => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(safety);
+        // emit 发生时，同步检查点（微任务）必然已过 → 证明 emit 在下一 tick 而非同步段
+        expect(syncCheckpointPassed).toBe(true);
+        expect(t.category).toBe('success');
+        w.close('test-finished');
+        done();
+      });
+      // 微任务在 setImmediate（宏任务/下一 tick）之前执行：此处 terminal 尚未 emit
+      Promise.resolve().then(() => {
+        expect(finished).toBe(false);
+        syncCheckpointPassed = true;
+      });
+    });
+
+    test('setImmediate 守卫：watch() 后立刻 close，回调内 if(closed) 早退，不 emit 不抛错', (done) => {
+      const file = path.join(tempDir, 'close-before-emit.jsonl');
+      fs.writeFileSync(file, JSON.stringify({
+        type: 'session.ended', ts: 't1', sessionKey: 'k1', data: { status: 'success' }
+      }) + '\n');
+
+      let terminalCalled = false;
+      let closeCalled = false;
+      const w = trajectoryWatcher.watch({ trajectoryPath: file, taskId: 'task-close', maxWatchMs: 5000 });
+      w.on('terminal', () => { terminalCalled = true; });
+      w.on('close', () => { closeCalled = true; });
+      // watch() 返回后立刻 close：setImmediate 回调尚未触发，closed=true
+      w.close('cancelled-before-emit');
+      expect(closeCalled).toBe(true); // close 同步 emit
+      // 等 setImmediate 回调触发后，确认守卫 if(closed) return 生效：terminal 未 emit
+      setImmediate(() => {
+        setTimeout(() => {
+          expect(terminalCalled).toBe(false);
+          done();
+        }, 100);
+      });
+    });
+
+    test('watch 实时 tail：跨 chunk 传递 pendingLastStopReason，append 的 session.ended 用前序 stopReason 分类', (done) => {
+      const file = path.join(tempDir, 'cross-chunk-tail.jsonl');
+      // 初始只写 model.completed(stopReason=length)，无 session.ended → 消化历史不 emit terminal
+      fs.writeFileSync(file, JSON.stringify({
+        type: 'model.completed',
+        data: { messagesSnapshot: [{ role: 'assistant', stopReason: 'length' }] }
+      }) + '\n');
+
+      let finished = false;
+      const w = trajectoryWatcher.watch({ trajectoryPath: file, taskId: 'task-cross', maxWatchMs: 8000 });
+      const safety = setTimeout(() => {
+        if (finished) return;
+        finished = true;
+        w.close('test-timeout');
+        done(new Error('watcher 未在 4s 内识别跨 chunk terminal'));
+      }, 4000);
+      w.on('terminal', (t) => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(safety);
+        // append 的 session.ended 应借跨 chunk ctx 拿到 length → length-truncated
+        expect(t.category).toBe('length-truncated');
+        expect(t.stopReason).toBe('length');
+        w.close('test-finished');
+        done();
+      });
+      // 等 watch 消化历史 + startTailing 启动后（超过 TAIL_POLL_INTERVAL_MS=500），append session.ended
+      setTimeout(() => {
+        fs.appendFileSync(file, JSON.stringify({
+          type: 'session.ended',
+          ts: '2026-06-24T10:00:00.000Z',
+          sessionKey: 'k1',
+          data: { status: 'error', terminalError: 'non_deliverable_terminal_turn' }
+        }) + '\n');
+      }, 800);
+    });
   });
 
   /* -------------------- findTrajectoryBySessionKey -------------------- */
