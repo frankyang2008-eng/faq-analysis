@@ -6,7 +6,7 @@ const config = require('./utils/config');
 const { apiKeyAuth, assertApiKeyConfigured } = require('./middleware/auth');
 const queueManager = require('./services/queueManager');
 const fileManager = require('./services/fileManager');
-const { classifyTaskForRestore } = require('./services/restoreClassifier');
+const { classifyTaskForRestore, decideRecheckResult } = require('./services/restoreClassifier');
 const log = require('./utils/logger').createLogger('server');
 
 const app = express();
@@ -193,14 +193,55 @@ queueManager.setPersistCallback((taskId, enqueuedAt) => {
   fileManager.updateMeta(taskId, { status: 'queued', queuedAt: enqueuedAt }).catch(() => {});
 });
 
+// 重启恢复复查配置：最多 3 次、每次间隔 90s
+// 应对 bind mount 时序（restart 后产物瞬时不可见）与 Gateway 续跑（60-120s 补产物）
+const RESTORE_RECHECK_INTERVAL_MS = 90 * 1000;
+const RESTORE_RECHECK_MAX_ATTEMPTS = 3;
+
+// 单个任务的复查循环：最多 maxAttempts 次，每次间隔 intervalMs
+// 任一次产物齐全 → completed + 释放槽位；耗尽仍不齐 → failed + 释放槽位
+function scheduleRestoreRecheck(taskId, attempt, maxAttempts, intervalMs) {
+  setTimeout(async () => {
+    try {
+      const meta = await fileManager.getMeta(taskId);
+      // 任务已被用户手动 abort/删除等改状态，停止复查
+      if (!meta || meta.status !== 'analyzing') {
+        log.info(`[Server] 复查: 任务 ${taskId} 状态已变更为 ${meta ? meta.status : '不存在'}，停止复查`);
+        return;
+      }
+      const outputCheck = await fileManager.checkOutput(taskId);
+      const result = decideRecheckResult(outputCheck, attempt, maxAttempts, {
+        completedAt: new Date().toISOString()
+      });
+      if (result.action === 'complete') {
+        await fileManager.updateMeta(taskId, result.patch);
+        log.info(`[Server] 复查第${attempt}/${maxAttempts}次: 任务 ${taskId} 产物已齐全，标记为 completed`);
+      } else if (result.action === 'fail') {
+        await fileManager.updateMeta(taskId, result.patch);
+        log.info(`[Server] 复查第${attempt}/${maxAttempts}次: 任务 ${taskId} 复查耗尽仍无完整产物，标记为 failed`);
+      } else {
+        // recheck：未达上限，继续下一次复查
+        log.info(`[Server] 复查第${attempt}/${maxAttempts}次: 任务 ${taskId} 产物仍不齐，等待下次复查`);
+        scheduleRestoreRecheck(taskId, attempt + 1, maxAttempts, intervalMs);
+      }
+    } catch (e) {
+      log.warn(`[Server] 复查: 任务 ${taskId} 第${attempt}次复查失败（已忽略）: ${e.message}`);
+      // 复查失败不中断，未达上限则继续
+      if (attempt < maxAttempts) {
+        scheduleRestoreRecheck(taskId, attempt + 1, maxAttempts, intervalMs);
+      }
+    }
+  }, intervalMs);
+}
+
 // 恢复队列状态（服务启动时调用）
 async function restoreQueue() {
   try {
     const tasks = await fileManager.listTasks();
     const queuedTasks = [];
     const analyzingTasks = [];
-    // 重启恢复判 failed 的任务（agent 进程已终止 + 产物不齐），记录用于日志汇总
-    const failedTasks = [];
+    // 产物不齐需复查的任务（保持 analyzing 但不占 running Map 槽位，由复查机制最终释放）
+    const recheckTasks = [];
 
     for (const task of tasks) {
       // analyzing 状态需要先查产物；queued 状态分类器不读 outputCheck
@@ -221,12 +262,11 @@ async function restoreQueue() {
         await fileManager.updateMeta(task.id, decision.patch);
         log.info(`[Server] 重启恢复: 任务 ${task.id} 已有完整输出，标记为 completed`);
         // 产物完整已标 completed，不再加入 analyzingTasks，避免占用并发槽位
-      } else { // fail：重启恢复时 agent 进程已确定终止，产物不齐即标 failed 释放槽位（no-auto-fail 重启例外）
+      } else { // recheck：产物不齐，保持 analyzing + 写诊断字段，进复查队列（不占并发槽位）
         await fileManager.updateMeta(task.id, decision.patch);
         const hasOutput = outputCheck && outputCheck.hasOutput;
-        log.info(`[Server] 重启恢复: 任务 ${task.id} ${hasOutput ? '产物不完整' : '无输出'}，agent 进程已终止，标记为 failed`);
-        // 标 failed 后不进 analyzingTasks（不占并发槽位），槽位由下方统一释放
-        failedTasks.push(task.id);
+        log.info(`[Server] 重启恢复: 任务 ${task.id} ${hasOutput ? '产物不完整' : '无输出'}，进入复查队列（${RESTORE_RECHECK_MAX_ATTEMPTS}次×${RESTORE_RECHECK_INTERVAL_MS / 1000}s）`);
+        recheckTasks.push(task.id);
       }
     }
 
@@ -239,10 +279,12 @@ async function restoreQueue() {
       queueManager.tryDispatch();
     }
 
-    // 重启恢复判 failed 的任务：已标 failed，无需占用 running Map 槽位（未进 analyzingTasks），
-    // 此处无需额外释放——它们从未被 restore() 放入 running Map。
-    if (failedTasks.length > 0) {
-      log.info(`[Server] 重启恢复: ${failedTasks.length} 个产物不完整/无输出任务已标记为 failed`);
+    // 启动复查循环：recheck 任务不进 running Map（不占槽位），由复查机制最终标 completed/failed
+    if (recheckTasks.length > 0) {
+      log.info(`[Server] 重启恢复: ${recheckTasks.length} 个产物不完整任务进入复查队列，开始 ${RESTORE_RECHECK_MAX_ATTEMPTS} 次 90s 复查`);
+      for (const taskId of recheckTasks) {
+        scheduleRestoreRecheck(taskId, 1, RESTORE_RECHECK_MAX_ATTEMPTS, RESTORE_RECHECK_INTERVAL_MS);
+      }
     }
   } catch (err) {
     log.error('[Server] 队列恢复失败:', err.message);
