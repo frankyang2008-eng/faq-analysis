@@ -7,6 +7,7 @@
  * restoreQueue 只做编排（扫描 meta → checkOutput → 分类 → 落盘）。
  *
  * 分类规则：
+ *   - completed/failed/aborted       → skip（终态任务不重新分类，不动 meta）
  *   - queued                         → reenqueue（重新入队等待调度）
  *   - analyzing + 产物完整            → complete（标 completed）
  *   - analyzing + 产物不完整/无输出     → recheck（保持 analyzing + 写诊断字段 + 进复查队列）
@@ -29,12 +30,18 @@
  * @param {object} meta - fileManager.getMeta 返回的任务 meta
  * @param {object|null} outputCheck - fileManager.checkOutput 返回，仅 analyzing 状态需要
  * @param {object} [ctx] - { completedAt } 时间字段由调用方注入（纯函数不碰时间副作用）
- * @returns {{action:'reenqueue'|'complete'|'recheck', patch:object, releaseSlot:'complete'|null}}
- *   releaseSlot: 编排层据此调 queueManager.complete 释放槽位；reenqueue/recheck 不释放
+ * @returns {{action:'skip'|'reenqueue'|'complete'|'recheck', patch:object, releaseSlot:'complete'|null}}
+ *   releaseSlot: 编排层据此调 queueManager.complete 释放槽位；skip/reenqueue/recheck 不释放
  *   （recheck 任务保持 analyzing 但不进 running Map，不占并发槽位，由复查机制最终释放）
  */
 function classifyTaskForRestore(meta, outputCheck, ctx = {}) {
   const { completedAt } = ctx;
+
+  // 终态短路：已 completed/failed/aborted 的任务不再重新分类，避免 mount 时序导致
+  // checkOutput 不齐时把诊断字段写到已终态任务的 meta（status 与 failReason 自相矛盾的脏数据）
+  if (meta.status === 'completed' || meta.status === 'failed' || meta.status === 'aborted') {
+    return { action: 'skip', patch: {}, releaseSlot: null };
+  }
 
   if (meta.status === 'queued') {
     return { action: 'reenqueue', patch: {}, releaseSlot: null };

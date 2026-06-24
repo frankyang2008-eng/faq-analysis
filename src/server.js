@@ -244,7 +244,8 @@ async function restoreQueue() {
     const recheckTasks = [];
 
     for (const task of tasks) {
-      // analyzing 状态需要先查产物；queued 状态分类器不读 outputCheck
+      // analyzing 状态需要先查产物；其他状态（queued/终态）分类器不读 outputCheck
+      // （终态 completed/failed/aborted 由 classifyTaskForRestore 终态短路 skip，不查产物不动 meta）
       const outputCheck = task.status === 'analyzing'
         ? await fileManager.checkOutput(task.id)
         : null;
@@ -252,7 +253,10 @@ async function restoreQueue() {
         completedAt: new Date().toISOString()
       });
 
-      if (decision.action === 'reenqueue') {
+      if (decision.action === 'skip') {
+        // 终态任务（completed/failed/aborted）不重新分类，不动 meta
+        continue;
+      } else if (decision.action === 'reenqueue') {
         queuedTasks.push({
           taskId: task.id,
           agentId: task.agentId,

@@ -5,6 +5,34 @@ const { classifyTaskForRestore, decideRecheckResult } = require('../../src/servi
 describe('classifyTaskForRestore', () => {
   const completedAt = '2026-01-01T00:00:00.000Z';
 
+  test('completed 终态短路 → skip，不动 meta（避免 mount 时序把诊断字段写到已终态任务）', () => {
+    const meta = { status: 'completed', id: 't1' };
+    const r = classifyTaskForRestore(meta, null, { completedAt });
+    expect(r.action).toBe('skip');
+    expect(r.patch).toEqual({});
+    expect(r.releaseSlot).toBeNull();
+  });
+
+  test('completed 终态短路：即便 outputCheck 不齐也不写 failReason（防脏数据）', () => {
+    const meta = { status: 'completed', id: 't1' };
+    // 模拟 mount 时序：产物实际齐全但 checkOutput 瞬时返回不齐
+    const outputCheck = { complete: false, hasOutput: false, missing: ['x'] };
+    const r = classifyTaskForRestore(meta, outputCheck, { completedAt });
+    expect(r.action).toBe('skip');
+    expect(r.patch.failReason).toBeUndefined();
+    expect(r.patch.failCategory).toBeUndefined();
+  });
+
+  test('failed 终态短路 → skip', () => {
+    const r = classifyTaskForRestore({ status: 'failed' }, null, { completedAt });
+    expect(r.action).toBe('skip');
+  });
+
+  test('aborted 终态短路 → skip', () => {
+    const r = classifyTaskForRestore({ status: 'aborted' }, null, { completedAt });
+    expect(r.action).toBe('skip');
+  });
+
   test('queued → reenqueue，无 patch，releaseSlot=null', () => {
     const meta = { status: 'queued', id: 't1', agentId: 'a1', queuedAt: '2026-01-01T00:00:00.000Z' };
     const r = classifyTaskForRestore(meta, null, { completedAt });
