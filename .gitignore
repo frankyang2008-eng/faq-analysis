@@ -29,6 +29,13 @@ Thumbs.db
 # Agent runtime config (use agents.json.example as template)
 config/agents.json
 
+# User management secrets
+config/users.json
+config/users.json.bak
+config/users.json.lock
+config/audit.jsonl
+config/audit-*.jsonl
+
 # Python
 __pycache__/
 *.pyc
