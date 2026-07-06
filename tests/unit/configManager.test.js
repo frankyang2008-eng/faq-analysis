@@ -599,5 +599,48 @@ describe('ConfigManager', () => {
       expect(oc.agents.list[0].timeoutSecondsDefault).toBe(600);
       expect(execMock).toHaveBeenCalled();
     });
+
+    test('object-form model 同步：primary 不同时更新 primary 并保留 fallbacks', async () => {
+      fs.writeFileSync(ocJsonPath, JSON.stringify({
+        agents: { list: [
+          { id: 'agent-1', model: { primary: 'old/v1', fallbacks: ['fb/v1', 'fb/v2'] }, thinkingDefault: 'low' }
+        ] }
+      }));
+      await isolatedCm.saveAgents([
+        { id: 'agent-1', name: 'A1', model: 'new/v2', thinking: 'high', timeout: 600, default: true }
+      ]);
+      const oc = JSON.parse(fs.readFileSync(ocJsonPath, 'utf-8'));
+      expect(oc.agents.list[0].model).toEqual({ primary: 'new/v2', fallbacks: ['fb/v1', 'fb/v2'] });
+      expect(execMock).toHaveBeenCalled();
+    });
+
+    test('object-form model 同步：primary 相同时不会把对象覆盖成字符串', async () => {
+      fs.writeFileSync(ocJsonPath, JSON.stringify({
+        agents: { list: [
+          { id: 'agent-1', model: { primary: 'same/v1', fallbacks: ['fb/v1'] }, thinkingDefault: 'high' }
+        ] }
+      }));
+      await isolatedCm.saveAgents([
+        { id: 'agent-1', name: 'A1', model: 'same/v1', thinking: 'high', timeout: 600, default: true }
+      ]);
+      const oc = JSON.parse(fs.readFileSync(ocJsonPath, 'utf-8'));
+      expect(oc.agents.list[0].model).toEqual({ primary: 'same/v1', fallbacks: ['fb/v1'] });
+      // touched===0 → 不写入/不校验
+      expect(execMock).not.toHaveBeenCalled();
+    });
+
+    test('object-form model 同步：缺少 primary 时自动补 primary', async () => {
+      fs.writeFileSync(ocJsonPath, JSON.stringify({
+        agents: { list: [
+          { id: 'agent-1', model: { fallbacks: ['fb/v1'] }, thinkingDefault: 'low' }
+        ] }
+      }));
+      await isolatedCm.saveAgents([
+        { id: 'agent-1', name: 'A1', model: 'new/v2', thinking: 'high', timeout: 600, default: true }
+      ]);
+      const oc = JSON.parse(fs.readFileSync(ocJsonPath, 'utf-8'));
+      expect(oc.agents.list[0].model).toEqual({ primary: 'new/v2', fallbacks: ['fb/v1'] });
+      expect(execMock).toHaveBeenCalled();
+    });
   });
 });
