@@ -1,14 +1,14 @@
 {
   "agents": [
     {
-      "id": "main",
-      "name": "FAQ分析专家",
-      "model": "your-model-provider/model-name",
-      "thinking": "high",
-      "timeout": 600,
+      "id": "faq-analysis-v2",
+      "name": "FAQ-V2 文档分析专家",
+      "model": "volcengine-agent-plan/deepseek-v4-flash",
+      "thinking": "medium",
+      "timeout": 1800,
       "default": true
     }
   ],
   "skillName": "faq-analysis",
-  "dataDir": "/data/tasks"
+  "dataDir": "/app/data/tasks"
 }

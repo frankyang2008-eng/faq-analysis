@@ -1,14 +1,14 @@
 {
   "meta": {
-    "lastTouchedVersion": "2026.6.8-beta.2",
-    "lastTouchedAt": "2026-06-16T06:12:47.127Z"
+    "lastTouchedVersion": "2026.7.1-beta.1",
+    "lastTouchedAt": "2026-07-03T00:49:01.144Z"
   },
   "env": {
     "TAVILY_API_KEY": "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"
   },
   "wizard": {
-    "lastRunAt": "2026-06-12T15:42:40.441Z",
-    "lastRunVersion": "2026.6.5",
+    "lastRunAt": "2026-06-29T02:58:23.577Z",
+    "lastRunVersion": "2026.6.11-beta.2",
     "lastRunCommand": "doctor",
     "lastRunMode": "local"
   },
@@ -16,6 +16,10 @@
     "auto": {
       "betaCheckIntervalHours": 12
     }
+  },
+  "diagnostics": {
+    "stuckSessionWarnMs": 300000,
+    "stuckSessionAbortMs": 1800000
   },
   "models": {
     "providers": {
@@ -39,25 +43,27 @@
             "id": "glm-5.2",
             "name": "glm-5.2",
             "contextWindow": 1024000,
-            "maxTokens": 65536,
+            "maxTokens": 128000,
             "input": [
               "text"
-            ]
+            ],
+            "reasoning": true
           },
           {
             "id": "glm-latest",
             "name": "glm-latest",
             "contextWindow": 1024000,
-            "maxTokens": 65536,
+            "maxTokens": 128000,
             "input": [
               "text"
-            ]
+            ],
+            "reasoning": true
           },
           {
             "id": "deepseek-v4-flash",
             "name": "deepseek-v4-flash",
             "contextWindow": 1024000,
-            "maxTokens": 65536,
+            "maxTokens": 384000,
             "input": [
               "text"
             ],
@@ -67,7 +73,7 @@
             "id": "deepseek-v4-pro",
             "name": "deepseek-v4-pro",
             "contextWindow": 1024000,
-            "maxTokens": 65536,
+            "maxTokens": 384000,
             "input": [
               "text"
             ],
@@ -77,7 +83,7 @@
             "id": "doubao-seed-2.0-code",
             "name": "doubao-seed-2.0-code",
             "contextWindow": 256000,
-            "maxTokens": 65536,
+            "maxTokens": 128000,
             "input": [
               "text",
               "image"
@@ -88,7 +94,7 @@
             "id": "doubao-seed-2.0-pro",
             "name": "doubao-seed-2.0-pro",
             "contextWindow": 256000,
-            "maxTokens": 65536,
+            "maxTokens": 128000,
             "input": [
               "text",
               "image"
@@ -99,7 +105,7 @@
             "id": "doubao-seed-2.0-lite",
             "name": "doubao-seed-2.0-lite",
             "contextWindow": 256000,
-            "maxTokens": 65536,
+            "maxTokens": 128000,
             "input": [
               "text",
               "image"
@@ -110,7 +116,7 @@
             "id": "doubao-seed-2.0-mini",
             "name": "doubao-seed-2.0-mini",
             "contextWindow": 256000,
-            "maxTokens": 65536,
+            "maxTokens": 128000,
             "input": [
               "text",
               "image"
@@ -121,7 +127,7 @@
             "id": "minimax-m2.7",
             "name": "minimax-m2.7",
             "contextWindow": 200000,
-            "maxTokens": 65536,
+            "maxTokens": 128000,
             "input": [
               "text"
             ],
@@ -131,7 +137,7 @@
             "id": "minimax-m3",
             "name": "minimax-m3",
             "contextWindow": 512000,
-            "maxTokens": 65536,
+            "maxTokens": 128000,
             "input": [
               "text",
               "image"
@@ -148,29 +154,40 @@
               "image"
             ],
             "reasoning": true
+          },
+          {
+            "id": "kimi-k2.7-code",
+            "name": "kimi-k2.7-code",
+            "contextWindow": 256000,
+            "maxTokens": 32000,
+            "input": [
+              "text",
+              "image"
+            ],
+            "reasoning": true
           }
         ]
       },
       "ollama": {
-        "baseUrl": "http://host.docker.internal:11434/v1",
+        "baseUrl": "http://ollama-server:11434/v1",
         "apiKey": "ollama",
         "api": "openai-completions",
+        "timeoutSeconds": 60,
+        "injectNumCtxForOpenAICompat": false,
         "models": [
           {
             "id": "bge-m3",
             "name": "bge-m3",
-            "api": "openai-completions",
             "input": [
               "text"
             ],
+            "contextWindow": 8192,
             "cost": {
               "input": 0,
               "output": 0,
               "cacheRead": 0,
               "cacheWrite": 0
-            },
-            "contextWindow": 8192,
-            "maxTokens": 1
+            }
           }
         ]
       }
@@ -179,38 +196,95 @@
   "agents": {
     "defaults": {
       "model": {
-        "primary": "volcengine-agent-plan/ark-code-latest"
+        "primary": "volcengine-agent-plan/minimax-m3",
+        "fallbacks": [
+          "volcengine-agent-plan/doubao-seed-2.0-lite",
+          "volcengine-agent-plan/kimi-k2.6"
+        ]
       },
       "imageModel": {
         "fallbacks": [
-          "volcengine-agent-plan/doubao-seed-2.0-pro"
+          "volcengine-agent-plan/doubao-seed-2.0-lite"
         ],
-        "primary": "volcengine-agent-plan/doubao-seed-2.0-lite"
+        "primary": "volcengine-agent-plan/doubao-seed-2.0-pro"
       },
       "pdfModel": {
         "fallbacks": [
-          "volcengine-agent-plan/doubao-seed-2.0-pro"
+          "volcengine-agent-plan/doubao-seed-2.0-lite"
         ],
-        "primary": "volcengine-agent-plan/doubao-seed-2.0-lite"
+        "primary": "volcengine-agent-plan/doubao-seed-2.0-pro"
       },
       "models": {
-        "volcengine-agent-plan/ark-code-latest": {},
-        "volcengine-agent-plan/doubao-seed-2.0-code": {},
-        "volcengine-agent-plan/doubao-seed-2.0-pro": {},
-        "volcengine-agent-plan/doubao-seed-2.0-lite": {},
-        "volcengine-agent-plan/doubao-seed-2.0-mini": {},
-        "volcengine-agent-plan/glm-5.2": {},
-        "volcengine-agent-plan/glm-latest": {},
-        "volcengine-agent-plan/minimax-m2.7": {},
-        "volcengine-agent-plan/minimax-m3": {},
-        "volcengine-agent-plan/kimi-k2.6": {},
-        "volcengine-agent-plan/deepseek-v4-flash": {},
-        "volcengine-agent-plan/deepseek-v4-pro": {}
+        "volcengine-agent-plan/ark-code-latest": {
+          "params": {
+            "max_tokens": 32000
+          }
+        },
+        "volcengine-agent-plan/doubao-seed-2.0-code": {
+          "params": {
+            "max_tokens": 128000
+          }
+        },
+        "volcengine-agent-plan/doubao-seed-2.0-pro": {
+          "params": {
+            "max_tokens": 128000
+          }
+        },
+        "volcengine-agent-plan/doubao-seed-2.0-lite": {
+          "params": {
+            "max_tokens": 128000
+          }
+        },
+        "volcengine-agent-plan/doubao-seed-2.0-mini": {
+          "params": {
+            "max_tokens": 128000
+          }
+        },
+        "volcengine-agent-plan/glm-5.2": {
+          "params": {
+            "max_tokens": 128000
+          }
+        },
+        "volcengine-agent-plan/glm-latest": {
+          "params": {
+            "max_tokens": 128000
+          }
+        },
+        "volcengine-agent-plan/minimax-m2.7": {
+          "params": {
+            "max_tokens": 128000
+          }
+        },
+        "volcengine-agent-plan/minimax-m3": {
+          "params": {
+            "max_tokens": 128000
+          }
+        },
+        "volcengine-agent-plan/kimi-k2.6": {
+          "params": {
+            "max_tokens": 32000
+          }
+        },
+        "volcengine-agent-plan/kimi-k2.7-code": {
+          "params": {
+            "max_tokens": 32000
+          }
+        },
+        "volcengine-agent-plan/deepseek-v4-flash": {
+          "params": {
+            "max_tokens": 384000
+          }
+        },
+        "volcengine-agent-plan/deepseek-v4-pro": {
+          "params": {
+            "max_tokens": 384000
+          }
+        }
       },
       "workspace": "/home/node/.openclaw/workspace",
       "timeFormat": "24",
       "compaction": {
-        "model": "volcengine-agent-plan/doubao-seed-2.0-lite",
+        "model": "volcengine-agent-plan/doubao-seed-2.0-pro",
         "reserveTokens": 153600,
         "keepRecentTokens": 30000,
         "midTurnPrecheck": {
@@ -238,8 +312,8 @@
         "query": {
           "hybrid": {
             "enabled": true,
-            "vectorWeight": 0.7,
-            "textWeight": 0.3,
+            "vectorWeight": 0.6,
+            "textWeight": 0.4,
             "mmr": {
               "enabled": true
             },
@@ -256,14 +330,7 @@
         "default": true,
         "id": "faq-analysis-v2",
         "name": "faq-analysis-v2",
-        "model": {
-          "primary": "volcengine-agent-plan/minimax-m3",
-          "fallbacks": [
-            "volcengine-agent-plan/doubao-seed-2.0-pro",
-            "volcengine-agent-plan/kimi-k2.6",
-            "volcengine-agent-plan/doubao-seed-2.0-lite"
-          ]
-        },
+        "model": "volcengine-agent-plan/deepseek-v4-flash",
         "thinkingDefault": "medium",
         "workspace": "/app/data/tasks",
         "agentDir": "/home/node/.openclaw/agents/faq-analysis-v2/agent",
@@ -330,7 +397,8 @@
       "memory-core",
       "ollama",
       "openviking",
-      "volcengine"
+      "volcengine",
+      "tavily"
     ],
     "slots": {
       "memory": "memory-core",
@@ -342,7 +410,9 @@
         "subagent": {
           "allowModelOverride": true,
           "allowedModels": [
-            "volcengine-agent-plan/doubao-seed-2.0-lite"
+            "volcengine-agent-plan/doubao-seed-2.0-lite",
+            "volcengine-agent-plan/minimax-m3",
+            "volcengine-agent-plan/kimi-k2.6"
           ]
         },
         "config": {
@@ -365,9 +435,13 @@
           "mode": "remote",
           "baseUrl": "http://openviking:1933",
           "apiKey": "ZmFxLXYyLXNwYWNl.ZmFxLXYyLWFkbWlu.OTcyNGY2YmNkMWVkMTZjNjFlMmJkOWQ3NDJjYTk2MjkyOGVlY2UwOTdjNmI3NzVjZGJlYjQ5OTFmZGRhNWU0MA",
-          "agent_prefix": "faq-v2-agent",
-          "autoRecall": false
+          "autoRecall": false,
+          "peer_role": "assistant",
+          "peer_prefix": "faq-v2-agent"
         }
+      },
+      "tavily": {
+        "enabled": true
       }
     },
     "bundledDiscovery": "compat"
