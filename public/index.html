@@ -382,7 +382,7 @@
                           class="text-xs" style="color: var(--apple-blue)">
                       📁 <span x-text="(task.originalImageFiles.length + task.faqImageFiles.length) + '张图片'"></span>
                     </span>
-                    <span x-show="task.imageRefs.hasLocalRefs"
+                    <span x-show="task.imageRefs.hasLocalRefs && task.originalImageFiles.length === 0 && task.faqImageFiles.length === 0"
                           class="text-xs" style="color: var(--apple-orange)">
                       ⚠️ <span x-text="'检测到' + task.imageRefs.count + '个图片引用未上传'"></span>
                     </span>

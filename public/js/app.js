@@ -91,8 +91,8 @@ document.addEventListener('alpine:init', () => {
       }
     },
 
-    // 带认证的 fetch 包装
-    async apiFetch(url, options = {}) {
+    // 带认证的 fetch 包装，对网络层错误做指数退避重试
+    async apiFetch(url, options = {}, retryOptions = { retries: 3, baseDelay: 1000 }) {
       const headers = {
         ...(options.headers || {})
       };
@@ -100,16 +100,29 @@ document.addEventListener('alpine:init', () => {
         headers['X-API-Key'] = this.apiKey;
       }
 
-      const res = await fetch(url, { ...options, headers });
+      let lastError;
+      for (let i = 0; i <= retryOptions.retries; i++) {
+        try {
+          const res = await fetch(url, { ...options, headers });
 
-      if (res.status === 401) {
-        this.apiKey = '';
-        this.authenticated = false;
-        localStorage.removeItem('faq-api-key');
-        throw new Error('认证失败，请重新输入 API Key');
+          if (res.status === 401) {
+            this.apiKey = '';
+            this.authenticated = false;
+            localStorage.removeItem('faq-api-key');
+            throw new Error('认证失败，请重新输入 API Key');
+          }
+
+          return res;
+        } catch (e) {
+          lastError = e;
+          const isNetworkError = e.name === 'TypeError' || e.message.includes('Failed to fetch') || e.message.includes('NetworkError');
+          if (!isNetworkError || i === retryOptions.retries) {
+            throw e;
+          }
+          await new Promise(resolve => setTimeout(resolve, retryOptions.baseDelay * Math.pow(2, i)));
+        }
       }
-
-      return res;
+      throw lastError;
     },
 
     // 验证 API Key

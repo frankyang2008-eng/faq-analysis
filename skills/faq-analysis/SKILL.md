@@ -20,9 +20,9 @@ version: 3.3-single-session
 **R1 信息源唯一性**：唯一权威源 = `{task-dir}/original.md` + `{task-dir}/images/`。禁止读取其他位置文档/网页，禁止用预训练知识判断对错。检验标准：评分理由必须能在 original.md 中 grep 到原文片段。
 - 例外：faq.md/original.md 中出现的图片 URL 可读取做视觉理解（仅限图片二进制，禁止读 HTML/JSON/文本）。
 
-**R2 证据链 + 原文校验**：每条评分必须给出精确引用（§章节号 + 逐字片段 ≤ 2 行）。写不出引用位置禁止给 1 分。`evidence_text` 字段必须是 original.md 逐字片段，阶段四自检时 `grep -nF` 必须命中，校验失败强制下调至 2 分。
+**R2 证据链 + 原文校验**：每条评分必须给出精确引用（§章节号 + 逐字片段 ≤ 2 行）。写不出引用位置禁止给 1 分。`evidence_text` 字段必须是 original.md 逐字片段，阶段四自检时 `grep -nF` 必须命中。若 FAQ 内容超出 original.md 范围导致无法校验，强制 3 分；若内容在原文范围内但无法逐字验证，下调至 2 分。
 
-**R3 范围闭合**：不引入外部链接/第三方文档/业内常识。不确定 → 评 2 分 + 注明"original.md 中未明确"。
+**R3 范围闭合**：不引入外部链接/第三方文档/业内常识。FAQ 答案超出 original.md 覆盖范围或无法在其中找到对应证据 → 评 3 分 + 注明"original.md 未覆盖/无法核对"。仅在原文范围内但表述不确定 → 可评 2 分 + 注明具体原因。
 
 **R4 一次性完整执行**：当前会话内完成四阶段，禁止子 agent/委派/切技能。
 
@@ -39,7 +39,7 @@ version: 3.3-single-session
 
 **R9 上下文预算与中止**：阶段零必须估算 `original.md + faq.md` 总字符。若超过安全预算，必须立即写齐 3 件套并标记 `abort_reason: context_overflow`，不得强行分析。
 - 安全预算：优先读取 `meta.json.contextBudgetChars`，否则默认 300000 字符。
-- 安全线：总字符 > 预算 × 0.6 即中止。
+- 安全线：总字符 > 预算 × 0.9 即中止。
 
 **R10 上下文兜底（flush）**：分析过程中若明显感到上下文即将耗尽（响应变慢、系统提示截断、已读原文累积过大），必须立即停止剩余题目。已分析题写入 `score-summary.json`，未分析题在 `score_2_questions` 中标记 `"issue": "未完成-上下文占用过高"`，并确保 3 件套完整。
 
@@ -68,7 +68,7 @@ version: 3.3-single-session
 
 2. **上下文预算检查**：
    ```
-   exec total=$(awk 'BEGIN{c=0} {c+=length($0)+1} END{print c}' {task-dir}/original.md {task-dir}/faq.md); budget=$(cat {task-dir}/meta.json | jq -r '.contextBudgetChars // 300000'); safe=$(awk -v b="$budget" 'BEGIN{printf "%.0f", b*0.6}'); echo "CONTEXT_CHECK chars=$total safe=$safe abort=$( [ "$total" -gt "$safe" ] && echo true || echo false )"
+   exec total=$(awk 'BEGIN{c=0} {c+=length($0)+1} END{print c}' {task-dir}/original.md {task-dir}/faq.md); budget=$(cat {task-dir}/meta.json | jq -r '.contextBudgetChars // 300000'); safe=$(awk -v b="$budget" 'BEGIN{printf "%.0f", b*0.9}'); echo "CONTEXT_CHECK chars=$total safe=$safe abort=$( [ "$total" -gt "$safe" ] && echo true || echo false )"
    ```
    - 若 `abort=true`，立即执行**中止流程**：
      - `exec cp {task-dir}/faq.md {task-dir}/output/revised-faq.md`
@@ -99,8 +99,10 @@ version: 3.3-single-session
 
 **评分**：
 - 1 分 = 逐字一致 + 参数 100% 匹配 + grep 通过。
-- 2 分 = 参数微差 / 歧义 / 不完整 / grep 失败 / 只能定位相关段落但无法逐字验证 / 不确定。必须在 reason 中注明具体原因（`需人工复核` / `证据不足` / `原文转述`）。
-- 3 分 = 仅当 FAQ 答案与 original.md 原文证据存在明确矛盾（参数错误、范围错误、结论相反）。**禁止把"未找到证据"直接评为 3 分。**
+- 2 分 = 仅在原文范围内：参数微差 / 歧义 / 不完整 / 只能定位相关段落但无法逐字验证 / 不确定。必须在 reason 中注明具体原因（`需人工复核` / `证据不足` / `原文转述`）。
+- 3 分 = 以下任一情况：
+  - FAQ 答案与 original.md 原文证据存在明确矛盾（参数错误、范围错误、结论相反）；
+  - FAQ 内容超出 original.md 覆盖范围，无法 grep 到对应证据。
 
 **禁止 1 分的情况**：写不出引用位置、引用是概括非逐字、混入原文外信息、grep 校验未通过。
 
@@ -148,7 +150,7 @@ exec f={task-dir}/output/.evidence-check.txt; [ -f "$f" ] || { echo "[ERR] 校�
 - exit 1：找到 ❌/⚠️ → 真有失败需修正（按下方规则下调分数后重新 write + 重跑自检）
 - exit 2：校验文件读不开 → 真错误（流程上游 tee 失败，需要排查）
 
-校验结果：❌ → 下调至 2 分 + reason 追加"证据无法定位"；⚠️ → 下调至 2 分 + reason 追加"缺少逐字证据"。修正后重新 write + 重新校验。
+校验结果：❌ → 下调至 3 分 + reason 追加"证据无法定位/超出 original.md 范围"；⚠️ → 下调至 3 分 + reason 追加"缺少逐字证据/无法核对"。修正后重新 write + 重新校验。
 
 ---
 
