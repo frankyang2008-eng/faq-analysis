@@ -187,9 +187,17 @@ async function _syncToOpenclawJson(agents) {
     const idx = oc.agents.list.findIndex(x => x.id === a.id);
     if (idx === -1) continue;
     const target = oc.agents.list[idx];
-    if (a.model && target.model !== a.model) {
-      target.model = a.model;
-      touched++;
+    if (a.model) {
+      const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+      if (isPlainObject(target.model)) {
+        if (target.model.primary !== a.model) {
+          target.model.primary = a.model;
+          touched++;
+        }
+      } else if (target.model !== a.model) {
+        target.model = a.model;
+        touched++;
+      }
     }
     if (a.thinking && target.thinkingDefault !== a.thinking) {
       target.thinkingDefault = a.thinking;
