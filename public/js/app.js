@@ -33,6 +33,7 @@ document.addEventListener('alpine:init', () => {
     detailTab: 'result',
     taskListCollapsed: false,
     loading: false,
+    moreFilesOpen: false,
 
     // 上传文件
     originalFile: null,
@@ -700,6 +701,7 @@ document.addEventListener('alpine:init', () => {
     _selectSeq: 0,  // 请求序列号，防止快速切换任务时的竞态条件
     async selectTask(taskId) {
       this.closeSse();
+      this.moreFilesOpen = false;
 
       const seq = ++this._selectSeq;
       this.selectedTaskId = taskId;

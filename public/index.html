@@ -738,8 +738,9 @@
                     </div>
 
                     <!-- 文件预览按钮组 - 右上角 -->
-                    <div x-show="outputFiles.length > 0" class="flex justify-end gap-2 mb-4">
-                      <template x-for="file in outputFiles" :key="file">
+                    <div x-show="outputFiles.length > 0" class="flex flex-wrap justify-end gap-2 mb-4">
+                      <!-- 主文件：分析报告 & 修订 FAQ -->
+                      <template x-for="file in outputFiles.filter(f => f === 'analysis-report.md' || f === 'revised-faq.md')" :key="file">
                         <button @click="openDocViewer(currentTask.id, file)"
                                 class="text-xs flex items-center gap-1 px-3 py-1.5 rounded-lg transition"
                                 style="background: rgba(0,122,255,0.06); color: var(--apple-blue)">
@@ -750,6 +751,33 @@
                           <span x-text="file"></span>
                         </button>
                       </template>
+
+                      <!-- 其他文件下拉菜单 -->
+                      <div class="relative"
+                           x-show="outputFiles.filter(f => f !== 'analysis-report.md' && f !== 'revised-faq.md').length > 0">
+                        <button @click="moreFilesOpen = !moreFilesOpen"
+                                class="text-xs flex items-center gap-1 px-3 py-1.5 rounded-lg transition"
+                                style="background: rgba(0,122,255,0.08); color: var(--apple-blue)">
+                          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 12h.01M12 12h.01M19 12h.01M6 12a1 1 0 11-2 0 1 1 0 012 0zm7 0a1 1 0 11-2 0 1 1 0 012 0zm7 0a1 1 0 11-2 0 1 1 0 012 0z"/>
+                          </svg>
+                          <span>更多</span>
+                        </button>
+                        <div x-show="moreFilesOpen"
+                             @click.outside="moreFilesOpen = false"
+                             class="absolute right-0 mt-1 min-w-[10rem] max-h-60 overflow-y-auto rounded-lg shadow-lg border z-50 p-1 flex flex-col gap-1"
+                             style="background: var(--apple-bg); border-color: var(--apple-border)">
+                          <template x-for="file in outputFiles.filter(f => f !== 'analysis-report.md' && f !== 'revised-faq.md')" :key="file">
+                            <button @click="openDocViewer(currentTask.id, file); moreFilesOpen = false"
+                                    class="text-xs text-left px-3 py-1.5 rounded-md transition"
+                                    style="color: var(--apple-text-primary)"
+                                    @mouseenter="$el.style.background='rgba(0,122,255,0.06)'"
+                                    @mouseleave="$el.style.background='transparent'">
+                              <span x-text="file"></span>
+                            </button>
+                          </template>
+                        </div>
+                      </div>
                     </div>
 
                     <!-- Markdown 报告 -->
