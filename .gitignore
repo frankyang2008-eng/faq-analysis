@@ -54,3 +54,8 @@ npm-debug.log*
 
 # Codebase-memory local knowledge-graph index — per-developer artifact
 .codebase-memory/
+
+# Editor / assistant runtime state
+.omo/
+.qoder/
+.trae/
