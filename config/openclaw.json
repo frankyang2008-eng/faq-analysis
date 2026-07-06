@@ -281,7 +281,7 @@
       "visibility": "all"
     },
     "exec": {
-      "host": "gateway",
+      "host": "auto",
       "security": "full",
       "ask": "off"
     }
