@@ -17,8 +17,8 @@ services:
         NPM_REGISTRY: https://registry.npmmirror.com
         DEBIAN_MIRROR: https://mirrors.tuna.tsinghua.edu.cn
         # 显式锚定当前生产版本：build 默认 = 当前版本修订；升级时改这一行
-        OPENCLAW_VERSION: 2026.6.9-beta.1
-    image: faq-v2-openclaw:2026.06.20-r23
+        OPENCLAW_VERSION: 2026.7.2-beta.2
+    image: faq-v2-openclaw:2026.06.20-r27
     container_name: FAQ-V2
     hostname: faq-v2
     restart: unless-stopped
