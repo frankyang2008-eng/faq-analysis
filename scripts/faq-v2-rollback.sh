@@ -64,6 +64,34 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+# 状态变量（cleanup 用）：标记容器是否已被 compose_down 停止、compose_up 是否已尝试
+ROLLBACK_CONTAINER_STOPPED=""
+ROLLBACK_UP_ATTEMPTED=""
+
+# ============================================================================
+# Cleanup（脚本异常退出时调用）
+# 设计（P0-3）：若数据恢复场景下容器已 down 但未重新拉起，尝试拉起以便排障
+# （哪怕数据/镜像非预期，至少容器在运行便于介入）
+# ============================================================================
+cleanup() {
+    local exit_code="$?"
+    if [ "$exit_code" -ne 0 ]; then
+        warn "回滚脚本异常退出（exit=$exit_code）"
+        if [ "$ROLLBACK_CONTAINER_STOPPED" = "true" ] && [ "$ROLLBACK_UP_ATTEMPTED" != "true" ]; then
+            # restore 失败导致容器仍停止 -> compose_up 尚未尝试过，尝试拉起
+            warn "容器当前已停止，尝试拉起以便排障..."
+            compose_up 2>&1 | tee -a "$LOG_FILE" \
+                || fail "拉起失败，请手动: cd $PROJECT_DIR && docker compose -f $COMPOSE_FILE_NAME --env-file $ENV_FILE_NAME up -d"
+        elif [ "$ROLLBACK_CONTAINER_STOPPED" = "true" ]; then
+            # main 里的 compose_up 已尝试并失败 -> 不重复尝试，只提示
+            fail "容器仍处于停止状态，请手动拉起: cd $PROJECT_DIR && docker compose -f $COMPOSE_FILE_NAME --env-file $ENV_FILE_NAME up -d"
+        fi
+        fail "完整日志: $LOG_FILE"
+    fi
+}
+trap cleanup EXIT
+trap 'on_error $? $LINENO' ERR
+
 # ============================================================================
 # 列出可用回滚标签
 # ============================================================================
@@ -150,18 +178,21 @@ main() {
     # 1. 修改 compose image tag
     compose_update_image_tag "$TARGET_TAG"
 
-    # 2. 数据恢复（如果指定）
+    # 2. 数据恢复 + 重启（如指定 --restore-data）
     if [ -n "$RESTORE_DATA" ]; then
         info "停止容器准备恢复数据..."
         compose_down || warn "compose down 失败（继续）"
+        ROLLBACK_CONTAINER_STOPPED=true
 
+        # restore_data_volumes 已改为原子替换（P0-3）：失败时旧数据未动
         restore_data_volumes "$PROJECT_DIR/backup/$RESTORE_DATA" || die "数据恢复失败"
-    fi
 
-    # 3. 重启
-    if [ -n "$RESTORE_DATA" ]; then
+        ROLLBACK_UP_ATTEMPTED=true
         compose_up || die "compose up 失败"
+        ROLLBACK_CONTAINER_STOPPED=false
+        ROLLBACK_UP_ATTEMPTED=""
     else
+        # 无数据恢复：直接 recreate（compose_recreate 已加 --no-build，镜像须预存在）
         compose_recreate || die "compose recreate 失败"
     fi
 

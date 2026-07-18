@@ -99,11 +99,15 @@ container_get_uptime_seconds() {
 
 # 等待容器达到 healthy 状态
 # 参数：容器名 超时秒数（默认 90）
+# 增强（P0-2）：
+#   - crash-loop 检测：连续 2 次 unhealthy 或 RestartCount>=4 立即失败
+#     （OpenClaw 300s 滑动窗口断路器在 4 次不干净启动后 trip，傻等到超时无意义）
+#   - 失败时输出诊断（docker logs + healthcheck log + RestartCount），便于排障
 container_wait_healthy() {
     local name="${1:-$CONTAINER_NAME}"
     local timeout="${2:-90}"
     info "等待容器 $name 进入 healthy 状态（超时 ${timeout}s）"
-    local i
+    local i unhealthy_streak=0 last_restarts=0
     for i in $(seq 1 "$timeout"); do
         local s; s=$(container_get_health "$name")
         case "$s" in
@@ -112,14 +116,49 @@ container_wait_healthy() {
                 return 0
                 ;;
             unhealthy)
-                fail "容器 $name 已被标记为 unhealthy"
-                return 1
+                unhealthy_streak=$((unhealthy_streak + 1))
+                # 连续 2 次 unhealthy 才判定，避开单次抖动
+                if [ "$unhealthy_streak" -ge 2 ]; then
+                    fail "容器 $name 连续 unhealthy（streak=$unhealthy_streak）"
+                    _container_health_diag "$name" "$last_restarts"
+                    return 1
+                fi
+                ;;
+            *)
+                # starting / no-healthcheck / missing 等：重置 unhealthy 计数
+                unhealthy_streak=0
                 ;;
         esac
+        # crash-loop 检测：重启次数 >=4 视为断路器已 trip
+        last_restarts=$(docker inspect --format='{{.RestartCount}}' "$name" 2>/dev/null || echo 0)
+        if [ "$last_restarts" -ge 4 ]; then
+            fail "容器 $name 疑似 crash-loop（RestartCount=$last_restarts）"
+            _container_health_diag "$name" "$last_restarts"
+            return 1
+        fi
         sleep 1
     done
     fail "容器 $name ${timeout}s 内未达到 healthy（最后状态: $(container_get_health "$name")）"
+    _container_health_diag "$name" "$last_restarts"
     return 1
+}
+
+# 容器健康失败时的诊断输出（只读，不改变容器状态）
+# 参数：容器名 当前重启次数
+_container_health_diag() {
+    local name="$1"
+    local restarts="${2:-0}"
+    local status; status=$(container_get_health "$name")
+    local uptime; uptime=$(container_get_uptime_seconds "$name" 2>/dev/null || echo "?")
+    warn "  诊断: health=$status, RestartCount=$restarts, uptime=${uptime}s"
+    warn "  ---- docker logs --tail 30 ----"
+    docker logs --tail 30 "$name" 2>&1 | sed 's/^/  | /' >&2 || true
+    local health_log
+    health_log=$(docker inspect --format='{{range .State.Health.Log}}{{.ExitCode}}:{{.Output}}{{end}}' "$name" 2>/dev/null || true)
+    if [ -n "$health_log" ]; then
+        warn "  ---- healthcheck log（末尾）----"
+        printf '%s\n' "$health_log" | tail -20 | sed 's/^/  | /' >&2 || true
+    fi
 }
 
 # ============================================================================
@@ -193,8 +232,15 @@ backup_data_volumes() {
     ok "数据备份完成（占用: $total_size）"
 }
 
-# 从备份目录恢复数据卷
+# 从备份目录恢复数据卷（原子替换，P0-3）
 # 注意：调用前必须先停止容器
+#
+# 安全设计（修复原"先 rm -rf 旧数据再 tar 解压"的丢失窗口）：
+#   1. 恢复前对当前数据做应急快照（best-effort）
+#   2. 每个 tgz 先 tar -tzf 校验完整性
+#   3. 解压到临时 staging 目录，全部成功后才原子替换（mv）
+#   4. 旧数据先挪到 .restore-old-$RUN_ID，新数据就位后再清理
+#   5. 任一阶段失败：旧数据未动，清理 staging 并 die
 restore_data_volumes() {
     local backup_dir="$1"
     [ -d "$backup_dir" ] || die "备份目录不存在: $backup_dir"
@@ -205,42 +251,72 @@ restore_data_volumes() {
         die "容器 $CONTAINER_NAME 仍在运行，请先停止再恢复数据"
     fi
 
-    # 恢复前再保险一下：当前数据先打个快照
+    # 恢复前再保险：当前数据先打个快照
     local emergency_dir="$PROJECT_DIR/backup/emergency-before-restore-$RUN_ID"
-    info "  → 当前数据快照到: $emergency_dir"
+    info "  -> 当前数据快照到: $emergency_dir"
     backup_data_volumes "$emergency_dir" || warn "应急快照失败（继续恢复）"
 
-    # 实际恢复
-    if [ -f "$backup_dir/openclaw-data.tgz" ]; then
-        info "  → 恢复 openclaw-data"
-        rm -rf "$PROJECT_DIR/openclaw-data" 2>>"$LOG_FILE"
-        tar -xzf "$backup_dir/openclaw-data.tgz" -C "$PROJECT_DIR" 2>>"$LOG_FILE" \
-            || die "openclaw-data 恢复失败"
-        local container_uid
-        local container_gid
-        container_uid=$(_detect_container_uid)
-        container_gid=$(_detect_container_gid)
-        chown -R "${container_uid}:${container_gid}" "$PROJECT_DIR/openclaw-data" 2>>"$LOG_FILE" || warn "chown openclaw-data 失败（容器内用户可能读不了）"
-    fi
+    local staging="$PROJECT_DIR/.restore-staging-$RUN_ID"
+    rm -rf "$staging" 2>>"$LOG_FILE" || true
+    mkdir -p "$staging" || die "无法创建 staging 目录: $staging"
 
-    if [ -f "$backup_dir/tasks.tgz" ]; then
-        info "  → 恢复 tasks"
-        rm -rf "$PROJECT_DIR/tasks" 2>>"$LOG_FILE"
-        tar -xzf "$backup_dir/tasks.tgz" -C "$PROJECT_DIR" 2>>"$LOG_FILE" \
-            || die "tasks 恢复失败"
-        local container_uid2
-        local container_gid2
-        container_uid2=$(_detect_container_uid)
-        container_gid2=$(_detect_container_gid)
-        chown -R "${container_uid2}:${container_gid2}" "$PROJECT_DIR/tasks" 2>>"$LOG_FILE" || warn "chown tasks 失败"
-    fi
+    # 收集要恢复的卷（与 backup_data_volumes 的 tgz 名一一对应）
+    local volumes_to_restore=()
+    [ -f "$backup_dir/openclaw-data.tgz" ] && volumes_to_restore+=("openclaw-data")
+    [ -f "$backup_dir/tasks.tgz" ] && volumes_to_restore+=("tasks")
+    [ -f "$backup_dir/data.tgz" ] && volumes_to_restore+=("data")
+    [ ${#volumes_to_restore[@]} -gt 0 ] || { rm -rf "$staging" 2>/dev/null || true; die "备份目录中无可恢复的 tgz: $backup_dir"; }
 
-    if [ -f "$backup_dir/data.tgz" ]; then
-        info "  → 恢复 data/config"
-        rm -rf "$PROJECT_DIR/data" 2>>"$LOG_FILE"
-        tar -xzf "$backup_dir/data.tgz" -C "$PROJECT_DIR" 2>>"$LOG_FILE" \
-            || warn "data 恢复失败（非阻塞）"
-    fi
+    # 阶段 A：逐卷校验 + 解压到 staging（失败则清理退出，旧数据未动）
+    local vol
+    for vol in "${volumes_to_restore[@]}"; do
+        info "  -> 校验并解压 $vol 到 staging"
+        if ! tar -tzf "$backup_dir/${vol}.tgz" >/dev/null 2>>"$LOG_FILE"; then
+            rm -rf "$staging" 2>/dev/null || true
+            die "${vol}.tgz 完整性校验失败（可能已损坏），已中止，旧数据未动"
+        fi
+        mkdir -p "$staging/$vol" || die "无法创建 staging/$vol"
+        if ! tar -xzf "$backup_dir/${vol}.tgz" -C "$staging/$vol" 2>>"$LOG_FILE"; then
+            rm -rf "$staging" 2>/dev/null || true
+            die "${vol}.tgz 解压失败，已中止，旧数据未动"
+        fi
+        # backup 是 `tar -C PROJECT_DIR <vol>` 打的，解压后应为 staging/$vol/$vol/
+        if [ ! -d "$staging/$vol/$vol" ]; then
+            rm -rf "$staging" 2>/dev/null || true
+            die "${vol}.tgz 解压后未找到预期的顶层目录 ${vol}/，已中止，旧数据未动"
+        fi
+    done
+
+    # 阶段 B：原子替换（所有卷都已就绪，逐卷 mv）
+    local container_uid container_gid
+    container_uid=$(_detect_container_uid)
+    container_gid=$(_detect_container_gid)
+
+    local old_root="$PROJECT_DIR/.restore-old-$RUN_ID"
+    rm -rf "$old_root" 2>>"$LOG_FILE" || true
+    mkdir -p "$old_root" || die "无法创建 old_root: $old_root"
+
+    for vol in "${volumes_to_restore[@]}"; do
+        info "  -> 原子替换 $vol"
+        local target="$PROJECT_DIR/$vol"
+        # 旧数据挪到 old_root（若存在）
+        if [ -e "$target" ]; then
+            mv "$target" "$old_root/$vol" 2>>"$LOG_FILE" \
+                || die "无法移动旧 $vol 到 $old_root（中止，数据未丢）"
+        fi
+        # 新数据就位
+        if ! mv "$staging/$vol/$vol" "$target" 2>>"$LOG_FILE"; then
+            # 就位失败：尝试把旧数据挪回
+            [ -e "$old_root/$vol" ] && mv "$old_root/$vol" "$target" 2>/dev/null || true
+            die "无法将新 $vol 就位（已尝试回挪旧数据，请检查 $target）"
+        fi
+        chown -R "${container_uid}:${container_gid}" "$target" 2>>"$LOG_FILE" \
+            || warn "chown $vol 失败（容器内用户可能读不了）"
+    done
+
+    # 阶段 C：清理 staging 和 old（恢复成功，旧数据不再需要）
+    rm -rf "$staging" "$old_root" 2>>"$LOG_FILE" \
+        || warn "清理 staging/old 失败（非阻塞，可手动删 $PROJECT_DIR/.restore-old-$RUN_ID / .restore-staging-$RUN_ID）"
 
     ok "数据恢复完成"
 }
@@ -264,8 +340,10 @@ compose_down() {
 }
 
 compose_recreate() {
-    info "docker compose up -d --force-recreate ..."
-    compose_run up -d --force-recreate 2>&1 | tee -a "$LOG_FILE" || return 1
+    # --no-build（P0-1）：镜像必须由 Phase3 预先构建好；防止镜像缺失时 compose
+    # 用陈旧的 build.args.OPENCLAW_VERSION 静默 rebuild 导致版本回退
+    info "docker compose up -d --no-build --force-recreate ..."
+    compose_run up -d --no-build --force-recreate 2>&1 | tee -a "$LOG_FILE" || return 1
 }
 
 # ============================================================================
@@ -283,7 +361,8 @@ compose_update_image_tag() {
         || die "compose 备份失败"
 
     # 替换 image tag
-    sed -i -E "s|(image:\s+${IMAGE_REPO}:)[a-zA-Z0-9._-]+|\1${new_tag}|g" "$compose"
+    sed -i.bak -E "s|(image:[[:space:]]+${IMAGE_REPO}:)[a-zA-Z0-9._-]+|\1${new_tag}|g" "$compose"
+    rm -f "$compose.bak" 2>/dev/null || true
 
     if ! grep -q "image: ${IMAGE_REPO}:${new_tag}" "$compose"; then
         # 还原
@@ -291,6 +370,72 @@ compose_update_image_tag() {
         die "compose image tag 修改失败"
     fi
     ok "compose image tag 已更新: $IMAGE_REPO:$new_tag"
+}
+
+# ============================================================================
+# 同步 docker-compose.v2.yml 的 build.args.OPENCLAW_VERSION 到新版本（best-effort）
+# 用途（P0-1）：升级成功后保持 compose 构建默认值与实际运行版本一致，
+#   避免日后 `docker compose build` 用陈旧版本号静默重建导致回退。
+#   非致命：任何失败只 warn + return 1，不阻断已成功的升级。
+# ============================================================================
+compose_update_build_version() {
+    local new_version="$1"
+    [ -n "$new_version" ] || { warn "compose_update_build_version: 缺少 new_version"; return 1; }
+
+    local compose="$PROJECT_DIR/$COMPOSE_FILE_NAME"
+    [ -f "$compose" ] || { warn "compose 文件不存在: $compose"; return 1; }
+
+    if ! grep -qE '^[[:space:]]*OPENCLAW_VERSION:' "$compose"; then
+        warn "compose 中未找到 OPENCLAW_VERSION build-arg，跳过同步"
+        return 1
+    fi
+
+    cp -p "$compose" "$compose.bak-ver-$RUN_ID" 2>>"$LOG_FILE" \
+        || { warn "compose 备份失败（版本同步）"; return 1; }
+
+    # 替换 OPENCLAW_VERSION: 后的值（保留缩进，兼容可选引号，统一为无引号）
+    sed -i.bak -E "s|^([[:space:]]*OPENCLAW_VERSION:[[:space:]]*)[\"']?[0-9][0-9A-Za-z._-]*[\"']?|\1${new_version}|" "$compose"
+    rm -f "$compose.bak" 2>/dev/null || true
+
+    # 用固定字符串验证（避免版本号里的 . 被当正则元字符误判）
+    local line; line=$(grep -E '^[[:space:]]*OPENCLAW_VERSION:' "$compose" | head -1)
+    if ! printf '%s\n' "$line" | grep -qF "$new_version"; then
+        cp -p "$compose.bak-ver-$RUN_ID" "$compose"
+        warn "compose build.args.OPENCLAW_VERSION 同步失败（已还原，不影响本次升级）"
+        return 1
+    fi
+    ok "compose build.args.OPENCLAW_VERSION 已同步: $new_version"
+}
+
+# ============================================================================
+# 同步 Dockerfile.v2 的 ARG OPENCLAW_VERSION 默认值到新版本（best-effort）
+# 与 compose_update_build_version 配合，保持构建链路默认值一致。
+# ============================================================================
+dockerfile_update_version() {
+    local new_version="$1"
+    [ -n "$new_version" ] || { warn "dockerfile_update_version: 缺少 new_version"; return 1; }
+
+    local dockerfile="${PROJECT_DIR:-.}/Dockerfile.v2"
+    [ -f "$dockerfile" ] || { warn "Dockerfile 不存在: $dockerfile，跳过同步"; return 1; }
+
+    if ! grep -qE '^ARG[[:space:]]+OPENCLAW_VERSION=' "$dockerfile"; then
+        warn "Dockerfile 中未找到 ARG OPENCLAW_VERSION=，跳过同步"
+        return 1
+    fi
+
+    cp -p "$dockerfile" "$dockerfile.bak-ver-$RUN_ID" 2>>"$LOG_FILE" \
+        || { warn "Dockerfile 备份失败（版本同步）"; return 1; }
+
+    sed -i.bak -E "s|^(ARG[[:space:]]+OPENCLAW_VERSION=)[\"']?[0-9][0-9A-Za-z._-]*[\"']?|\1${new_version}|" "$dockerfile"
+    rm -f "$dockerfile.bak" 2>/dev/null || true
+
+    local line; line=$(grep -E '^ARG[[:space:]]+OPENCLAW_VERSION=' "$dockerfile" | head -1)
+    if ! printf '%s\n' "$line" | grep -qF "$new_version"; then
+        cp -p "$dockerfile.bak-ver-$RUN_ID" "$dockerfile"
+        warn "Dockerfile ARG OPENCLAW_VERSION 同步失败（已还原，不影响本次升级）"
+        return 1
+    fi
+    ok "Dockerfile ARG OPENCLAW_VERSION 已同步: $new_version"
 }
 
 # ============================================================================
