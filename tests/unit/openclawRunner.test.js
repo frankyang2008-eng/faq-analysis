@@ -1405,4 +1405,100 @@ describe('OpenClawRunner', () => {
       }
     }, 30000);
   });
+
+  // ============================================================
+  // _runtimeTerminalTick — P4：beta.2 改读 runtime SQLite 判定终态
+  // 惰性解析 session_id，再委托 sessionStore.pollRuntimeOnce
+  // ============================================================
+  describe('_runtimeTerminalTick()', () => {
+    test('会话库不存在 → 原样等待（不解析、不轮询）', async () => {
+      openclawRunner = require('../../src/services/openclawRunner');
+      const resolveSessionId = jest.fn();
+      const readRuntimeEvents = jest.fn();
+      const r = await openclawRunner._runtimeTerminalTick({
+        fullSessionKey: 'agent:main:faq:t1',
+        sessionId: null,
+        cursor: null,
+        deps: {
+          dbExists: () => false,
+          resolveSessionId,
+          readRuntimeEvents,
+          readEntryStatus: async () => null
+        }
+      });
+      expect(r.sessionId).toBeNull();
+      expect(r.done).toBe(false);
+      expect(r.terminal).toBeNull();
+      expect(resolveSessionId).not.toHaveBeenCalled();
+      expect(readRuntimeEvents).not.toHaveBeenCalled();
+    });
+
+    test('库已存在但 session_id 暂不可解析 → 原样等待（不轮询）', async () => {
+      openclawRunner = require('../../src/services/openclawRunner');
+      const readRuntimeEvents = jest.fn();
+      const r = await openclawRunner._runtimeTerminalTick({
+        fullSessionKey: 'agent:main:faq:t1',
+        sessionId: null,
+        cursor: null,
+        deps: {
+          dbExists: () => true,
+          resolveSessionId: async () => null,
+          readRuntimeEvents,
+          readEntryStatus: async () => null
+        }
+      });
+      expect(r.sessionId).toBeNull();
+      expect(r.done).toBe(false);
+      expect(readRuntimeEvents).not.toHaveBeenCalled();
+    });
+
+    test('解析出 session_id 后拉取 runtime 事件并推进游标', async () => {
+      openclawRunner = require('../../src/services/openclawRunner');
+      const readRuntimeEvents = jest.fn(async () => ({
+        events: [{ type: 'session.started' }],
+        cursor: { seq: 1 }
+      }));
+      const r = await openclawRunner._runtimeTerminalTick({
+        fullSessionKey: 'agent:main:faq:t1',
+        sessionId: null,
+        cursor: null,
+        deps: {
+          dbExists: () => true,
+          resolveSessionId: async () => 'sid1',
+          readRuntimeEvents,
+          readEntryStatus: async () => 'running'
+        }
+      });
+      expect(r.sessionId).toBe('sid1');
+      expect(readRuntimeEvents).toHaveBeenCalledWith('sid1', null);
+      expect(r.cursor).toEqual({ seq: 1 });
+      expect(r.done).toBe(false);
+      expect(r.terminal).toBeNull();
+    });
+
+    test('已解析 + 见 session.ended(error) → done=true 且透传终态', async () => {
+      openclawRunner = require('../../src/services/openclawRunner');
+      const readRuntimeEvents = jest.fn(async () => ({
+        events: [
+          { type: 'model.completed', data: { messagesSnapshot: [{ role: 'assistant', stopReason: 'length' }] } },
+          { type: 'session.ended', data: { status: 'error', aborted: false, terminalError: 'non_deliverable_terminal_turn' } }
+        ],
+        cursor: { seq: 9 }
+      }));
+      const r = await openclawRunner._runtimeTerminalTick({
+        fullSessionKey: 'agent:main:faq:t1',
+        sessionId: 'sid1',
+        cursor: { seq: 3 },
+        deps: {
+          dbExists: () => true,
+          resolveSessionId: jest.fn(),
+          readRuntimeEvents,
+          readEntryStatus: async () => 'running'
+        }
+      });
+      expect(r.done).toBe(true);
+      expect(r.terminal.category).toBe('length-truncated');
+      expect(r.cursor).toEqual({ seq: 9 });
+    });
+  });
 });

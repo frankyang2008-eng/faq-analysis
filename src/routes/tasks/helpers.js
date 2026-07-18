@@ -1,5 +1,41 @@
 'use strict';
 
+// beta.2 起 `sessions list --json` 会话来自 SQLite，字段为 key/sessionId/status/model/modelProvider/updatedAt/ageMs/sessionFile
+// updatedAt 实测为 epoch-ms 数字（非 ISO 字符串），ageMs 也直接下发；旧代码依赖的 abortedLastRun 已不稳定 → 在此归一化并从 status 派生
+const ABORTED_STATUSES = ['failed', 'killed', 'timeout'];
+
+function normalizeSession(raw, now = Date.now()) {
+  if (!raw) return null;
+  const status = raw.status || null;
+
+  let ageMs = 0;
+  if (raw.updatedAt != null) {
+    // updatedAt 可能是 epoch-ms 数字，也可能是 ISO 字符串
+    const t = typeof raw.updatedAt === 'number' ? raw.updatedAt : Date.parse(raw.updatedAt);
+    if (!Number.isNaN(t)) {
+      ageMs = Math.max(0, now - t);
+    } else if (typeof raw.ageMs === 'number') {
+      ageMs = raw.ageMs;
+    }
+  } else if (typeof raw.ageMs === 'number') {
+    ageMs = raw.ageMs;
+  }
+
+  const abortedLastRun = raw.abortedLastRun === true || ABORTED_STATUSES.includes(status);
+
+  return {
+    key: raw.key || null,
+    sessionId: raw.sessionId || null,
+    status,
+    model: raw.model || null,
+    modelProvider: raw.modelProvider || null,
+    thinkingLevel: raw.thinkingLevel || null,
+    updatedAt: raw.updatedAt || null,
+    ageMs,
+    abortedLastRun
+  };
+}
+
 function inferSessionState(matchedSession, meta) {
   if (!matchedSession) {
     return { sessionState: 'unknown', lastProgress: '未找到对应 session，可能尚未创建或已被清理' };
@@ -89,4 +125,4 @@ function extractSessionFields(obj) {
   return out;
 }
 
-module.exports = { inferSessionState, parseOpenclawSessionOutput, extractSessionFields };
+module.exports = { normalizeSession, inferSessionState, parseOpenclawSessionOutput, extractSessionFields };

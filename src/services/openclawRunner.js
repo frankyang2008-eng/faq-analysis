@@ -10,20 +10,16 @@ const configManager = require('./configManager');
 const config = require('../utils/config');
 const log = require('../utils/logger').createLogger('openclawRunner');
 const queueManager = require('./queueManager');
-const trajectoryWatcher = require('./trajectoryWatcher');
+const sqliteReader = require('./sqliteReader');
+const sessionStore = require('./sessionStore');
 
 const execFileAsync = promisify(execFile);
 
 const LOG_PREFIX = '[OpenClawRunner]';
 
-// trajectory watcher 灰度开关：默认开启（可设为 'false' 显式关闭）
-// 设计为旁路只读：watcher 只读 trajectory.jsonl，不影响 OpenClaw 行为
+// runtime 终态轮询灰度开关：默认开启（可设为 'false' 显式关闭）
+// 设计为旁路只读：只读 openclaw-agent.sqlite 的 runtime 事件，不影响 OpenClaw 行为
 const ENABLE_TRAJECTORY_WATCHER = process.env.ENABLE_TRAJECTORY_WATCHER !== 'false';
-
-// trajectory 目录路径（由环境变量定制，默认遵循 OpenClaw 约定）
-// 容器内默认: /home/node/.openclaw/agents/<agentId>/sessions/
-const TRAJECTORY_BASE_DIR = process.env.OPENCLAW_AGENTS_DIR
-  || (process.env.HOME ? path.join(process.env.HOME, '.openclaw', 'agents') : '/home/node/.openclaw/agents');
 
 // 子进程注册表：taskId → { child, sessionKey, agentId, startedAt }
 // 用途：用户主动取消任务时定位并 SIGTERM 对应子进程
@@ -492,45 +488,96 @@ async function _initAnalysis(taskId, agentConfig) {
 }
 
 /**
- * 启动 trajectory watcher 轮询：每 2 秒扫描 sessions 目录，找到 sessionKey 匹配文件后挂 watcher
- * 旁路只读，任何错误都不抛出，主流程仍走 fileManager 文件轮询
+ * 只读读取 session_entries.status（M7 空退出三态消歧；null → 视为运行中）
+ * @param {string} dbPath
+ * @param {string} fullSessionKey - agent:<agentId>:<shortKey>
+ * @returns {Promise<string|null>}
+ */
+async function _readEntryStatus(dbPath, fullSessionKey) {
+  const rows = await sqliteReader.queryReadOnly(
+    dbPath,
+    'SELECT status FROM session_entries WHERE session_key = ? LIMIT 1',
+    [fullSessionKey]
+  );
+  return rows && rows[0] ? rows[0].status : null;
+}
+
+/**
+ * runtime 终态轮询的单次 tick（纯逻辑，便于单测）
+ * 惰性解析 session_id：库未生成 / 暂不可解析时原样返回，等待下一 tick 重试；
+ * 一旦解析成功即委托 sessionStore.pollRuntimeOnce 拉取增量事件并判定终态。
+ *
+ * @param {object} p
+ * @param {string} p.fullSessionKey - agent:<agentId>:<shortKey>
+ * @param {string|null} p.sessionId - 已解析的 session_id（首个 tick 为 null）
+ * @param {object|null} p.cursor - 上次 seq 游标
+ * @param {object} p.deps - 注入依赖：dbExists / resolveSessionId / readRuntimeEvents / readEntryStatus
+ * @returns {Promise<{sessionId:string|null, cursor:object|null, terminal:object|null, done:boolean}>}
+ */
+async function _runtimeTerminalTick({ fullSessionKey, sessionId, cursor, deps }) {
+  const { dbExists, resolveSessionId, readRuntimeEvents, readEntryStatus } = deps;
+
+  if (!sessionId) {
+    if (!dbExists()) return { sessionId: null, cursor, terminal: null, done: false };
+    sessionId = await resolveSessionId(fullSessionKey);
+    if (!sessionId) return { sessionId: null, cursor, terminal: null, done: false };
+  }
+
+  const result = await sessionStore.pollRuntimeOnce({
+    cursor,
+    readEvents: (c) => readRuntimeEvents(sessionId, c),
+    getStatus: () => readEntryStatus(fullSessionKey)
+  });
+  return { sessionId, cursor: result.cursor, terminal: result.terminal, done: result.done };
+}
+
+/**
+ * 启动 runtime 终态轮询（beta.2：会话不再落 trajectory.jsonl，改读 openclaw-agent.sqlite）
+ * 旁路只读，任何错误都不抛出，主流程仍走 fileManager 文件轮询。
+ * 命中终态后写入 state.watcherTerminal 供主流程短路 / 快照，并停止轮询。
  * @param {string} taskId
  * @param {string} agentId
- * @param {string} sessionKey
- * @param {object} state - 共享状态对象，写入 watcherHandle 和 watcherTerminal
- * @returns {object|null} watcherStartPoll - 轮询定时器句柄（供 cleanupWatcher 清理）
+ * @param {string} sessionKey - FAQ 侧短 key（形如 faq:taskId:ts）
+ * @param {object} state - 共享状态对象，写入 watcherTerminal
+ * @returns {object|null} setInterval 句柄（供 cleanupWatcher 清理）
  */
 function _startWatcherPolling(taskId, agentId, sessionKey, state) {
   if (!ENABLE_TRAJECTORY_WATCHER) return null;
 
-  const sessionsDir = path.join(TRAJECTORY_BASE_DIR, agentId, 'sessions');
-  let elapsed = 0;
-  const pollIntervalMs = 2000;
-  // OpenClaw 实测可能延迟 60-90 秒才创建 trajectory.jsonl（取决于 prompt 加载、模型握手），
-  // 设为 5 分钟给足裕度；setInterval 在找到文件后会自动 clearInterval，正常情况不会跑满
-  const maxPollMs = 5 * 60 * 1000;
-  const watcherStartPoll = setInterval(() => {
-    if (state.watcherHandle || elapsed >= maxPollMs) {
-      clearInterval(watcherStartPoll);
-      state.watcherStartPoll = null;
-      return;
-    }
-    elapsed += pollIntervalMs;
-    const trajPath = trajectoryWatcher.findTrajectoryBySessionKey(sessionsDir, sessionKey);
-    if (!trajPath) return;
+  const dbPath = sessionStore.resolveDbPath(agentId);
+  const fullSessionKey = `agent:${agentId}:${sessionKey}`;
+  const deps = {
+    dbExists: () => fs.existsSync(dbPath),
+    resolveSessionId: (fsk) => sessionStore.resolveSessionId(fsk, {
+      query: (sql, params) => sqliteReader.queryReadOnly(dbPath, sql, params)
+    }),
+    readRuntimeEvents: (sid, c) => sqliteReader.readRuntimeEvents(dbPath, sid, c),
+    readEntryStatus: (fsk) => _readEntryStatus(dbPath, fsk)
+  };
+
+  const pollIntervalMs = 2500;
+  let sessionId = null;
+  let cursor = null;
+  let inflight = false; // 防止上一 tick 未完成又重入（SQLite 读可能偶发变慢）
+
+  const watcherStartPoll = setInterval(async () => {
+    if (inflight) return;
+    inflight = true;
     try {
-      state.watcherHandle = trajectoryWatcher.watch({ trajectoryPath: trajPath, taskId });
-      log.info(`${LOG_PREFIX} 任务 ${taskId}: trajectory watcher 已挂载 -> ${trajPath}`);
-      state.watcherHandle.on('terminal', (terminal) => {
+      const r = await _runtimeTerminalTick({ fullSessionKey, sessionId, cursor, deps });
+      sessionId = r.sessionId;
+      cursor = r.cursor;
+      if (r.done && r.terminal) {
         // 缓存终态供主流程使用；不立刻 fail/complete，让主流程统一收口
-        state.watcherTerminal = terminal;
-        log.info(`${LOG_PREFIX} 任务 ${taskId}: watcher 检测到终态 category=${terminal.category} reason="${terminal.reason}"`);
-      });
-      state.watcherHandle.on('error', (err) => {
-        log.warn(`${LOG_PREFIX} 任务 ${taskId}: watcher 错误（已忽略，回退主流程）: ${err.message}`);
-      });
+        state.watcherTerminal = r.terminal;
+        log.info(`${LOG_PREFIX} 任务 ${taskId}: runtime 检测到终态 category=${r.terminal.category} reason="${r.terminal.reason}"`);
+        clearInterval(watcherStartPoll);
+        state.watcherStartPoll = null;
+      }
     } catch (e) {
-      log.warn(`${LOG_PREFIX} 任务 ${taskId}: watcher 挂载失败（已忽略）: ${e.message}`);
+      log.warn(`${LOG_PREFIX} 任务 ${taskId}: runtime 轮询失败（已忽略，回退文件轮询）: ${e.message?.slice(0, 200)}`);
+    } finally {
+      inflight = false;
     }
   }, pollIntervalMs);
   return watcherStartPoll;
@@ -738,19 +785,6 @@ async function runAnalysis(taskId, agentId) {
     // 阶段2：初始化分析任务（生成 sessionKey + 更新 meta）
     const sessionKey = await _initAnalysis(taskId, agentConfig);
 
-    // 阶段3：trajectory watcher 预览初始化（旁路只读，失败回退文件轮询）
-    if (ENABLE_TRAJECTORY_WATCHER) {
-      try {
-        const sessionsDir = path.join(TRAJECTORY_BASE_DIR, agentConfig.id, 'sessions');
-        const _preview = trajectoryWatcher.findTrajectoryBySessionKey(sessionsDir, sessionKey);
-        if (_preview) {
-          log.info(`${LOG_PREFIX} 任务 ${taskId}: 已发现旧 trajectory（可能是同 sessionKey 重跑）: ${_preview}`);
-        }
-      } catch (e) {
-        log.warn(`${LOG_PREFIX} trajectory watcher 初始化失败，回退到文件轮询: ${e.message}`);
-      }
-    }
-
     // 阶段4：构造命令
     const { cmd, args } = buildCommand(taskId, agentConfig, sessionKey);
     log.info(`${LOG_PREFIX} 执行命令: ${cmd} ${args.join(' ')}`);
@@ -918,5 +952,6 @@ module.exports = {
   waitForOutput,
   waitForOutputWithWatcher,
   safeRunAnalysis,
-  decideTerminalState
+  decideTerminalState,
+  _runtimeTerminalTick
 };

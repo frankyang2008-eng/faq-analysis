@@ -4,62 +4,10 @@ const express = require('express');
 const fileManager = require('../../services/fileManager');
 const { validateTaskId } = require('../../middleware/validate');
 const { openclawExec } = require('../../services/openclawRunner');
-const { parseOpenclawSessionOutput } = require('./helpers');
+const { parseOpenclawSessionOutput, normalizeSession } = require('./helpers');
 const log = require('../../utils/logger').createLogger('tasks:session');
 
 const router = express.Router();
-
-router.get('/:taskId/session', validateTaskId, async (req, res) => {
-  try {
-    const meta = await fileManager.getMeta(req.params.taskId);
-    if (!meta) return res.status(404).json({ error: '任务不存在' });
-    if (!meta.sessionKey) {
-      return res.json({ success: true, events: [], message: '暂无会话记录（可能是旧任务）' });
-    }
-
-    const agentId = meta.agentId || 'main';
-    const fullSessionKey = `agent:${agentId}:${meta.sessionKey}`;
-
-    const { stdout } = await openclawExec([
-      'sessions', 'tail',
-      '--agent', agentId,
-      '--session-key', fullSessionKey,
-      '--tail', '100'
-    ], { timeout: 15000 });
-
-    const events = [];
-    const lines = stdout.split('\n').filter(l => l.trim());
-    for (const line of lines) {
-      try {
-        const parsed = JSON.parse(line);
-        events.push({
-          time: parsed.timestamp || parsed.time || '',
-          type: parsed.type || parsed.event || 'unknown',
-          detail: parsed.content || parsed.message || parsed.detail || JSON.stringify(parsed).substring(0, 500)
-        });
-      } catch {
-        const timeMatch = line.match(/^\[([^\]]+)\]\s*(.+)/);
-        if (timeMatch) {
-          events.push({ time: timeMatch[1], type: 'log', detail: timeMatch[2] });
-        } else if (line.trim()) {
-          events.push({ time: '', type: 'log', detail: line.trim() });
-        }
-      }
-    }
-
-    res.json({ success: true, events, sessionKey: meta.sessionKey, status: meta.status });
-  } catch (e) {
-    // P0 修复：CLI 调用失败不再伪装为 200 + success:true + events:[]
-    // 改为 502（Bad Gateway，下游 CLI 不可用），让前端能识别真实故障并提示用户
-    log.error({ taskId: req.params.taskId, err: e.message }, 'Failed to fetch session events');
-    res.status(502).json({
-      success: false,
-      error: 'CLI execution failed',
-      detail: e.message,
-      events: []
-    });
-  }
-});
 
 router.get('/:taskId/agent-info', validateTaskId, async (req, res) => {
   try {
@@ -100,7 +48,9 @@ router.get('/:taskId/agent-info', validateTaskId, async (req, res) => {
         const j = JSON.parse(stdout);
         sessionsList = j.sessions || [];
         if (meta.sessionKey) {
-          matchedSession = sessionsList.find(s => s.key && s.key.endsWith(meta.sessionKey)) || null;
+          const rawMatch = sessionsList.find(s => s.key && s.key.endsWith(meta.sessionKey)) || null;
+          // beta.2：从 updatedAt/status 派生 ageMs/abortedLastRun，修复列表字段缺失导致的状态误判
+          matchedSession = normalizeSession(rawMatch, Date.now());
         }
       } catch (_) {
         // JSON 解析失败时回退到启发式

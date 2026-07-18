@@ -1,18 +1,82 @@
 'use strict';
 
 const express = require('express');
-const path = require('path');
 const fs = require('fs');
-const readline = require('readline');
 const fileManager = require('../../services/fileManager');
 const { validateTaskId } = require('../../middleware/validate');
-const trajectoryWatcher = require('../../services/trajectoryWatcher');
+const sqliteReader = require('../../services/sqliteReader');
+const sessionStore = require('../../services/sessionStore');
 const log = require('../../utils/logger').createLogger('tasks:stream');
 
 const router = express.Router();
 
-const TRAJECTORY_BASE_DIR = process.env.OPENCLAW_AGENTS_DIR
-  || (process.env.HOME ? path.join(process.env.HOME, '.openclaw', 'agents') : '/home/node/.openclaw/agents');
+// beta.2：会话不再落 trajectory.jsonl，全部存 SQLite（openclaw-agent.sqlite）
+//   - 历史详情（/trajectory）读 transcript_events
+//   - 实时流（/stream）同样读 transcript_events：gateway 驱动的运行期会话把实时
+//     事件增量追加到 transcript_events，而 trajectory_runtime_events 对 gateway 会话恒空。
+//     终态信号取自 FAQ 侧 meta（session_entries.status 在 beta.2 下不翻转、恒为 running）。
+const POLL_INTERVAL_MS = 2500;
+const RESOLVE_RETRY_MS = 3000;
+
+function makeQuery(dbPath) {
+  return (sql, params) => sqliteReader.queryReadOnly(dbPath, sql, params);
+}
+
+/**
+ * 用 FAQ 任务 meta 判定「运行是否结束」。
+ * 不依赖 session SQLite 的 status（beta.2 下恒为 running）。
+ * @param {object|null} meta
+ * @returns {{category:string, reason:string}|null} 终态或 null（仍运行中）
+ */
+function metaToTerminal(meta) {
+  if (!meta) return null;
+  if (meta.status === 'completed') {
+    return { category: 'success', reason: 'meta.status=completed' };
+  }
+  // no-auto-fail：CLI 已退出但 status 仍 analyzing —— 用运行终止诊断字段判定
+  if (meta.runtimeFailed || meta.runtimeFailedAt || meta.runtimeExitedAt) {
+    return { category: meta.failCategory || 'runtime-failed', reason: meta.failReason || 'runtime exited' };
+  }
+  // 产物不齐：completedAt 已写但带 failCategory（status 仍 analyzing）
+  if (meta.completedAt) {
+    return meta.failCategory
+      ? { category: meta.failCategory, reason: meta.failReason || 'incomplete output' }
+      : { category: 'success', reason: 'meta.completedAt' };
+  }
+  if (meta.status === 'failed') {
+    return { category: 'failed', reason: 'meta.status=failed' };
+  }
+  return null;
+}
+
+/**
+ * 单次实时轮询：读 transcript_events 增量事件 + 用 meta 判终态（隔离 IO，便于单测）。
+ * 判为终态时再冲刷一次尾部，避免漏掉运行结束瞬间刚落库的最后事件。
+ *
+ * @param {object} opts
+ * @param {(cursor:object|null)=>Promise<{events:object[],cursor:object|null}>} opts.readEvents
+ * @param {object|null} [opts.cursor] - seq 游标
+ * @param {()=>Promise<object|null>} opts.getMeta - 读取 FAQ 任务 meta
+ * @returns {Promise<{events:object[], cursor:object|null, terminal:object|null, done:boolean}>}
+ */
+async function pollTranscriptOnce({ readEvents, cursor = null, getMeta } = {}) {
+  const first = await readEvents(cursor);
+  let events = (first && first.events) || [];
+  let nextCursor = first && first.cursor != null ? first.cursor : cursor;
+
+  const meta = getMeta ? await getMeta() : null;
+  const terminal = metaToTerminal(meta);
+
+  if (terminal) {
+    const tail = await readEvents(nextCursor);
+    if (tail && tail.events && tail.events.length) {
+      events = events.concat(tail.events);
+      nextCursor = tail.cursor != null ? tail.cursor : nextCursor;
+    }
+    return { events, cursor: nextCursor, terminal, done: true };
+  }
+  return { events, cursor: nextCursor, terminal: null, done: false };
+}
 
 router.get('/:taskId/stream', validateTaskId, async (req, res) => {
   if (req.query && req.query.apiKey) {
@@ -41,39 +105,72 @@ router.get('/:taskId/stream', validateTaskId, async (req, res) => {
 
     sendEvent('connected', { taskId, sessionKey: meta.sessionKey, status: meta.status });
 
-    const sessionsDir = path.join(TRAJECTORY_BASE_DIR, meta.agentId || 'faq-analysis-v2', 'sessions');
+    const agentId = meta.agentId || 'faq-analysis-v2';
+    const dbPath = sessionStore.resolveDbPath(agentId);
+    const fullSessionKey = `agent:${agentId}:${meta.sessionKey}`;
 
-    let unsubscribe = null;
+    let closed = false;
+    let pollTimer = null;
     let retryTimer = null;
-    let subscribed = false;
+    let cursor = null;
+    let sessionId = null;
 
-    // 尝试订阅 trajectory 文件；首次未找到时自动重试，直到连接关闭或找到文件
-    const attemptSubscribe = () => {
-      if (subscribed) return;
-      const trajectoryPath = trajectoryWatcher.findTrajectoryBySessionKey(sessionsDir, meta.sessionKey);
-      if (trajectoryPath && typeof trajectoryWatcher.subscribe === 'function') {
-        subscribed = true;
-        unsubscribe = trajectoryWatcher.subscribe(trajectoryPath, (event) => {
-          sendEvent('trajectory', event);
+    const scheduleNext = (fn, ms) => {
+      if (closed) return;
+      return setTimeout(fn, ms);
+    };
+
+    // 单次轮询：读 transcript_events 增量事件 → 推送 → 用 meta 判终态
+    const pollOnce = async () => {
+      if (closed) return;
+      try {
+        const result = await pollTranscriptOnce({
+          cursor,
+          readEvents: (c) => sqliteReader.readTranscriptEvents(dbPath, sessionId, c),
+          getMeta: () => fileManager.getMeta(taskId)
         });
-        sendEvent('subscribed', { trajectoryPath });
+        cursor = result.cursor;
+        for (const evt of result.events) {
+          sendEvent('trajectory', evt);
+        }
+        if (result.done) {
+          sendEvent('terminal', result.terminal || { category: 'unknown', reason: 'ended' });
+          return; // 终态后停止轮询（连接由前端或心跳超时收尾）
+        }
+      } catch (e) {
+        log.warn({ taskId, err: e.message }, 'transcript 轮询失败，稍后重试');
+      }
+      pollTimer = scheduleNext(pollOnce, POLL_INTERVAL_MS);
+    };
+
+    // 会话库/ session_id 可能延迟生成：解析成功前定时重试
+    const attemptResolve = async () => {
+      if (closed) return;
+      try {
+        if (fs.existsSync(dbPath)) {
+          sessionId = await sessionStore.resolveSessionId(fullSessionKey, { query: makeQuery(dbPath) });
+        }
+      } catch (e) {
+        log.warn({ taskId, err: e.message }, 'session_id 解析失败');
+      }
+      if (sessionId) {
+        sendEvent('subscribed', { sessionId, source: 'sqlite-runtime' });
+        pollOnce();
       } else {
-        // 文件尚未生成，3 秒后重试（OpenClaw 可能延迟 60-90 秒创建 trajectory.jsonl）
-        retryTimer = setTimeout(attemptSubscribe, 3000);
+        retryTimer = scheduleNext(attemptResolve, RESOLVE_RETRY_MS);
       }
     };
-    attemptSubscribe();
+    attemptResolve();
 
     const heartbeat = setInterval(() => {
       try { res.write(': heartbeat\n\n'); } catch (_) { /* ignore */ }
     }, 15000);
 
     req.on('close', () => {
+      closed = true;
       clearInterval(heartbeat);
+      if (pollTimer) clearTimeout(pollTimer);
       if (retryTimer) clearTimeout(retryTimer);
-      if (typeof unsubscribe === 'function') {
-        try { unsubscribe(); } catch (_) { /* ignore */ }
-      }
     });
   } catch (err) {
     log.error('SSE stream error:', err);
@@ -90,48 +187,49 @@ router.get('/:taskId/trajectory', validateTaskId, async (req, res) => {
       return res.status(400).json({ error: '任务尚未触发分析（无 sessionKey），无 trajectory' });
     }
 
-    const sessionsDir = path.join(TRAJECTORY_BASE_DIR, meta.agentId || 'faq-analysis-v2', 'sessions');
-    const trajectoryPath = trajectoryWatcher.findTrajectoryBySessionKey(sessionsDir, meta.sessionKey);
+    const agentId = meta.agentId || 'faq-analysis-v2';
+    const dbPath = sessionStore.resolveDbPath(agentId);
+    const fullSessionKey = `agent:${agentId}:${meta.sessionKey}`;
 
-    if (!trajectoryPath) {
+    if (!fs.existsSync(dbPath)) {
       return res.json({
         success: true,
         taskId,
         sessionKey: meta.sessionKey,
         events: [],
         eventCount: 0,
-        message: 'trajectory 文件尚未生成（agent 可能仍在初始化）'
+        message: '会话库尚未生成（agent 可能仍在初始化）'
+      });
+    }
+
+    const { sessionId, events } = await sessionStore.getTranscript(fullSessionKey, {
+      query: makeQuery(dbPath),
+      readTranscript: (sid) => sqliteReader.readTranscriptEvents(dbPath, sid)
+    });
+
+    if (!sessionId) {
+      return res.json({
+        success: true,
+        taskId,
+        sessionKey: meta.sessionKey,
+        events: [],
+        eventCount: 0,
+        message: '未找到对应会话（session_id 无法解析，可能已被清理）'
       });
     }
 
     const full = req.query && req.query.full === '1';
     const limit = parseInt(req.query && req.query.limit) || (full ? Infinity : 500);
-
-    // 逐行读取 trajectory 文件，避免大文件全量加载到内存
-    const events = [];
-    const fileStream = fs.createReadStream(trajectoryPath, { encoding: 'utf8' });
-    const rl = readline.createInterface({ input: fileStream, crlfDelay: Infinity });
-    for await (const line of rl) {
-      if (!line || !line.trim()) continue;
-      try {
-        events.push(JSON.parse(line));
-      } catch (_) {
-        // 容错：跳过不能解析的行
-      }
-    }
-
     const tail = events.length > limit ? events.slice(-limit) : events;
-    const summary = trajectoryWatcher.summarizeFile(trajectoryPath);
 
     res.json({
       success: true,
       taskId,
       sessionKey: meta.sessionKey,
-      trajectoryPath,
+      sessionId,
       eventCount: events.length,
       returnedCount: tail.length,
       truncated: events.length > tail.length,
-      terminal: summary.terminal,
       events: tail
     });
   } catch (err) {
@@ -141,3 +239,5 @@ router.get('/:taskId/trajectory', validateTaskId, async (req, res) => {
 });
 
 module.exports = router;
+module.exports.pollTranscriptOnce = pollTranscriptOnce;
+module.exports.metaToTerminal = metaToTerminal;

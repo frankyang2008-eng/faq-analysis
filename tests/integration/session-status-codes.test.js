@@ -63,36 +63,6 @@ function createTaskMeta(taskId, extra = {}) {
 
 const auth = (req) => req.set('x-api-key', 'test-api-key-12345');
 
-describe('GET /api/tasks/:taskId/session （P0：CLI 失败应返 502）', () => {
-  const taskId = 'task-20260620-001';
-
-  beforeAll(() => createTaskMeta(taskId));
-
-  test('CLI 抛错时返回 502 + success:false + 明确 error 字段', async () => {
-    mockExecImpl = () => Promise.reject(new Error('openclaw process exited with code 1'));
-
-    const res = await auth(request(app).get(`/api/tasks/${taskId}/session`));
-
-    expect(res.status).toBe(502);
-    expect(res.body.success).toBe(false);
-    expect(res.body.error).toBe('CLI execution failed');
-    expect(res.body.detail).toContain('exited with code 1');
-    expect(res.body.events).toEqual([]);
-  });
-
-  test('CLI 成功时仍返回 200 + success:true + events 数组', async () => {
-    mockExecImpl = () => Promise.resolve({
-      stdout: JSON.stringify({ timestamp: 't1', type: 'log', content: 'hello' })
-    });
-
-    const res = await auth(request(app).get(`/api/tasks/${taskId}/session`));
-
-    expect(res.status).toBe(200);
-    expect(res.body.success).toBe(true);
-    expect(res.body.events.length).toBeGreaterThan(0);
-  });
-});
-
 describe('GET /api/tasks/:taskId/agent-info （P0：CLI 失败应明确 degraded）', () => {
   const taskId = 'task-20260620-002';
 
