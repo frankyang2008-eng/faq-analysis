@@ -212,7 +212,7 @@ phase1_preflight() {
         fi
         local mig_dir="$PROJECT_DIR/openclaw-data/session-sqlite-migration-runs"
         if [ -d "$mig_dir" ]; then
-            local fail_n; fail_n=$(find "$mig_dir" -name "*.failure.json" 2>/dev/null | grep -c .)
+            local fail_n; fail_n=$(find "$mig_dir" -name "*.failure.json" 2>/dev/null | wc -l | tr -d ' ')
             if [ "${fail_n:-0}" -gt 0 ]; then
                 warn "存在 $fail_n 个历史 migration failure 记录（${mig_dir}），升级后可清理"
             fi
