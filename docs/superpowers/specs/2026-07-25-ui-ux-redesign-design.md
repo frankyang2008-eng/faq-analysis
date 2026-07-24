@@ -149,4 +149,4 @@ markup 中硬编码颜色的 Tailwind 类(`bg-white`、`text-gray-500` 等)一�
 
 - no-auto-fail 语义不变:前端只做展示派生,不主动把任务置为 failed
 - 3 文件输出契约、queueManager 限额、meta.json 磁盘状态模型均不触碰
-- 所有改动限于 `public/` 目录
+- 业务改动限于 `public/` 目录;`tests/unit/` 仅允许新增前端纯函数单测,不修改既有测试
