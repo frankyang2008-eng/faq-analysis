@@ -487,7 +487,7 @@
                     <span class="badge" :class="displayBadgeClass(currentTask)" x-text="displayStatusText(currentTask)"></span>
                   </div>
                   <div class="flex items-center gap-2">
-                    <select x-show="currentTask && (currentTask.status === 'pending' || currentTask.status === 'failed' || currentTask.status === 'aborted')"
+                    <select x-show="currentTask && (currentTask.status === 'pending' || currentTask.status === 'failed' || currentTask.status === 'aborted' || displayStatus(currentTask) === 'needs_attention')"
                             x-model="selectedAgent" class="detail-agent-select" title="选择分析 Agent">
                       <option value="" disabled>选择 Agent</option>
                       <template x-for="agent in agents" :key="agent.id">
