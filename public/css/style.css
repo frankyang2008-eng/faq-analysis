@@ -1501,30 +1501,31 @@ select.input-field {
 }
 
 .live-dot {
-  display: inline-block;
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
-  background: var(--apple-red);
-  position: relative;
+  background: var(--gray-400);
   flex-shrink: 0;
-  animation: live-dot-pulse 1.5s ease-in-out infinite;
 }
 
-@keyframes live-dot-pulse {
-  0%, 100% {
-    transform: scale(1);
-    box-shadow: 0 0 0 0 rgba(255, 59, 48, 0.6);
-  }
-  50% {
-    transform: scale(1.15);
-    box-shadow: 0 0 0 5px rgba(255, 59, 48, 0);
-  }
+.live-dot--connected {
+  background: var(--success);
+  animation: liveDotPulse 1.5s ease-in-out infinite;
 }
 
-.live-session-tab.active .live-dot {
-  background: var(--apple-blue);
-  animation: live-dot-pulse-blue 1.5s ease-in-out infinite;
+.live-dot--connecting,
+.live-dot--error {
+  background: var(--warning);
+}
+
+.live-dot--disconnected {
+  background: var(--gray-400);
+  animation: none;
+}
+
+@keyframes liveDotPulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.4; }
 }
 
 @keyframes live-dot-pulse-blue {
@@ -2214,3 +2215,13 @@ select.input-field {
 
 /* 状态点：已放弃（灰色常亮） */
 .status-dot-aborted { background: var(--apple-gray-400); }
+
+.detail-agent-select {
+  font-size: 12px;
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  max-width: 160px;
+}

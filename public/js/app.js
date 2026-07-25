@@ -48,6 +48,7 @@ document.addEventListener('alpine:init', () => {
     diagnosticsOpen: false,
     nowTick: Date.now(),
     lastRefreshedAt: null,
+    retrying: false,
 
     // 上传文件
     originalFile: null,
@@ -552,7 +553,10 @@ document.addEventListener('alpine:init', () => {
               failCategory: data.task.failCategory,
               failReason: data.task.failReason,
               completedAt: data.task.completedAt,
-              duration: data.task.duration
+              duration: data.task.duration,
+              triggeredAt: data.task.triggeredAt,
+              queuedAt: data.task.queuedAt,
+              queuePosition: data.task.queuePosition
             });
           }
           // 终态命中时停止轮询，并自动刷新输出内容
@@ -733,10 +737,10 @@ document.addEventListener('alpine:init', () => {
 
     sseStatusText() {
       switch (this.sseStatus) {
-        case 'connecting': return '连接中...';
-        case 'connected':  return '实时同步中';
-        case 'error':      return '连接异常，正在重试';
-        default:           return '未连接';
+        case 'connecting': return '连接中';
+        case 'connected':  return '实时';
+        case 'error':      return '重连中';
+        default:           return '已断开';
       }
     },
 
@@ -885,7 +889,8 @@ document.addEventListener('alpine:init', () => {
     },
 
     canSendMessage() {
-      return !!(this.currentTask && this.currentTask.status === 'analyzing');
+      // needs_attention 意味着进程已退出，不应可发消息，故基于展示派生状态判断
+      return !!(this.currentTask && this.displayStatus(this.currentTask) === 'analyzing');
     },
 
     // 输入框回车：Shift+Enter 换行，单 Enter 发送
@@ -974,23 +979,31 @@ document.addEventListener('alpine:init', () => {
 
     // 一键重试：先放弃当前进程，成功后重新触发；放弃失败则中止并提示
     async retryAnalysis(taskId) {
+      if (this.retrying) return;
       const ok = await this.appConfirm(
         '将先终止当前分析进程，然后重新触发分析。任务数据不会丢失。',
         { title: '重试分析？', confirmText: '重试' }
       );
       if (!ok) return;
+      this.retrying = true;
       try {
-        const res = await this.apiFetch(`/api/tasks/${taskId}/abort`, { method: 'POST' });
-        const data = await res.json();
-        if (!data.success) {
-          this.appAlert('放弃当前进程失败：' + (data.error || '未知错误') + '，已中止重试', '重试失败');
+        try {
+          const res = await this.apiFetch(`/api/tasks/${taskId}/abort`, { method: 'POST' });
+          const data = await res.json();
+          if (!data.success) {
+            // 后端 409 响应体只有 warning/detail 无 error 字段，需逐级兜底
+            const reason = data.error || data.warning || data.detail || '未知错误';
+            this.appAlert('放弃请求未完全成功：' + reason + '，请稍后在任务页重试', '重试未完成');
+            return;
+          }
+        } catch (e) {
+          this.appAlert('放弃当前进程失败：' + e.message + '，已中止重试', '重试失败');
           return;
         }
-      } catch (e) {
-        this.appAlert('放弃当前进程失败：' + e.message + '，已中止重试', '重试失败');
-        return;
+        await this.triggerAnalysis(taskId);
+      } finally {
+        this.retrying = false;
       }
-      await this.triggerAnalysis(taskId);
     },
 
     // 查看结果（兼容旧代码调用）

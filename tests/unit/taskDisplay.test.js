@@ -102,9 +102,16 @@ describe('formatElapsed', () => {
     expect(formatElapsed('2026-07-25T10:05:25Z', now)).toBe('00:05');
   });
 
-  test('超过 99 分钟仍按分钟累计', () => {
+  test('不足 1 小时保持 MM:SS（边界 59:59）', () => {
+    expect(formatElapsed('2026-07-25T09:05:31Z', now)).toBe('59:59');
+  });
+
+  test('满 1 小时起显示 H:MM:SS', () => {
+    expect(formatElapsed('2026-07-25T09:05:30Z', now)).toBe('1:00:00');
     const start = Date.parse('2026-07-25T10:05:30Z') - 6000 * 1000;
-    expect(formatElapsed(new Date(start).toISOString(), now)).toBe('100:00');
+    expect(formatElapsed(new Date(start).toISOString(), now)).toBe('1:40:00');
+    const twoHours = Date.parse('2026-07-25T10:05:30Z') - 7265 * 1000;
+    expect(formatElapsed(new Date(twoHours).toISOString(), now)).toBe('2:01:05');
   });
 
   test('负值钳制为 00:00', () => {

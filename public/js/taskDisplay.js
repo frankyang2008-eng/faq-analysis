@@ -38,9 +38,11 @@ function formatElapsed(startIso, nowMs) {
   const start = new Date(startIso).getTime();
   if (!Number.isFinite(start) || !Number.isFinite(nowMs)) return '';
   const sec = Math.max(0, Math.floor((nowMs - start) / 1000));
-  const m = Math.floor(sec / 60);
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
   const s = sec % 60;
-  return String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
+  const mmss = String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
+  return h > 0 ? h + ':' + mmss : mmss;
 }
 
 if (typeof module !== 'undefined' && module.exports) {

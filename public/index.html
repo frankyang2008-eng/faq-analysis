@@ -487,9 +487,15 @@
                     <span class="badge" :class="displayBadgeClass(currentTask)" x-text="displayStatusText(currentTask)"></span>
                   </div>
                   <div class="flex items-center gap-2">
+                    <select x-show="currentTask && (currentTask.status === 'pending' || currentTask.status === 'failed' || currentTask.status === 'aborted')"
+                            x-model="selectedAgent" class="detail-agent-select" title="选择分析 Agent">
+                      <template x-for="agent in agents" :key="agent.id">
+                        <option :value="agent.id" x-text="agent.name"></option>
+                      </template>
+                    </select>
                     <button x-show="currentTask && currentTask.status === 'pending'" @click="triggerAnalysis(currentTask.id)" class="btn-primary text-xs px-3 py-1.5">开始分析</button>
-                    <button x-show="currentTask && currentTask.status === 'failed'" @click="triggerAnalysis(currentTask.id)" class="btn-danger text-xs px-3 py-1.5">重试</button>
-                    <button x-show="currentTask && currentTask.status !== 'analyzing' && currentTask.status !== 'queued'" @click="deleteTask(currentTask.id)" class="p-1.5 rounded-lg transition" style="color: var(--apple-red)" title="删除">
+                    <button x-show="currentTask && (currentTask.status === 'failed' || currentTask.status === 'aborted')" @click="triggerAnalysis(currentTask.id)" class="btn-danger text-xs px-3 py-1.5">重试</button>
+                    <button x-show="currentTask && currentTask.status !== 'analyzing' && currentTask.status !== 'queued'" @click="deleteTask(currentTask.id)" class="p-1.5 rounded-lg transition" style="color: var(--danger)" title="删除">
                       <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/>
                       </svg>
@@ -508,7 +514,7 @@
               <div class="detail-tabs">
                 <button class="detail-tab" :class="{'active': detailTab === 'result'}" @click="switchToResultTab()">分析结果</button>
                 <button class="detail-tab live-session-tab" :class="{'active': detailTab === 'session'}" @click="switchToSessionTab()">
-                  <span class="live-dot"></span>
+                  <span class="live-dot" :class="'live-dot--' + (sseStatus || 'disconnected')"></span>
                   <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z"/>
                   </svg>
@@ -591,7 +597,7 @@
 
                     <!-- 操作按钮就地放置（P2 修复） -->
                     <div class="flex gap-2 mt-4">
-                      <button @click="retryAnalysis(currentTask.id)" class="btn-primary text-xs px-3 py-1.5">重试分析</button>
+                      <button @click="retryAnalysis(currentTask.id)" :disabled="retrying" class="btn-primary text-xs px-3 py-1.5">重试分析</button>
                       <button @click="abortTask()" class="btn-secondary text-xs px-3 py-1.5" style="color: var(--danger)">放弃任务</button>
                     </div>
                   </div>
@@ -618,6 +624,9 @@
 
                   <!-- 已完成：显示结果 -->
                   <div x-show="currentTask && currentTask.status === 'completed'">
+                    <p class="text-xs text-right mb-2" style="color: var(--text-tertiary)"
+                       x-show="lastRefreshedAt"
+                       x-text="'更新于 ' + Math.max(0, Math.floor((nowTick - lastRefreshedAt) / 1000)) + 's 前'"></p>
                     <!-- 评分仪表盘 -->
                     <div x-show="scoreSummary" class="score-dashboard">
                       <div class="score-dashboard-header">
