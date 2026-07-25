@@ -542,7 +542,7 @@
                     <p class="text-sm font-medium mt-4" style="color: var(--text-secondary)">
                       正在分析中...
                       <span x-show="currentTask && currentTask.triggeredAt"
-                            x-text="'已运行 ' + window.TaskDisplay.formatElapsed(currentTask.triggeredAt, nowTick)"></span>
+                            x-text="currentTask ? ('已运行 ' + window.TaskDisplay.formatElapsed(currentTask.triggeredAt, nowTick)) : ''"></span>
                     </p>
                     <p class="text-xs mt-1" style="color: var(--text-tertiary)">请耐心等待，分析完成后将自动显示结果</p>
                   </div>
