@@ -176,6 +176,7 @@ document.addEventListener('alpine:init', () => {
 
     _openModal(opts) {
       return new Promise((resolve) => {
+        if (this._modalResolve) { this._modalResolve(false); }
         this.modal = {
           open: true,
           title: opts.title || '',

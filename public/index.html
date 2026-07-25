@@ -1004,7 +1004,7 @@
          x-transition:enter-start="opacity-0" x-transition:enter-end="opacity-100"
          x-transition:leave="transition ease-in duration-150"
          x-transition:leave-start="opacity-100" x-transition:leave-end="opacity-0"
-         class="doc-viewer-overlay" @click.self="closeDocViewer()" @keydown.escape.window="closeDocViewer()">
+         class="doc-viewer-overlay" @click.self="closeDocViewer()" @keydown.escape.window="docViewerOpen && closeDocViewer()">
       <div class="doc-viewer-panel" @click.stop>
         <div class="doc-viewer-header">
           <h3 class="text-base font-semibold truncate" style="color: var(--apple-text-primary)" x-text="docViewerTitle"></h3>
