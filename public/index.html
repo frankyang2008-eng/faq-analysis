@@ -4,6 +4,24 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>FAQ文档对比分析平台</title>
+    <script>
+      (function () {
+        var KEY = 'faq-theme';
+        var mq = window.matchMedia('(prefers-color-scheme: dark)');
+        function apply() {
+          var pref = localStorage.getItem(KEY) || 'auto';
+          var resolved = pref === 'auto' ? (mq.matches ? 'dark' : 'light') : pref;
+          document.documentElement.setAttribute('data-theme', pref);
+          document.documentElement.setAttribute('data-resolved-theme', resolved);
+        }
+        apply();
+        if (mq.addEventListener) mq.addEventListener('change', apply);
+        window.__applyTheme = function (next) {
+          localStorage.setItem(KEY, next);
+          apply();
+        };
+      })();
+    </script>
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
     <script defer src="https://unpkg.com/alpinejs@3.x.x/dist/cdn.min.js"></script>
@@ -86,6 +104,11 @@
         </a>
       </nav>
       <div style="margin-top: auto; padding-top: 20px;">
+        <div class="theme-switcher" role="group" aria-label="主题切换">
+          <button :class="{'active': theme === 'auto'}" @click="setTheme('auto')">自动</button>
+          <button :class="{'active': theme === 'light'}" @click="setTheme('light')">浅色</button>
+          <button :class="{'active': theme === 'dark'}" @click="setTheme('dark')">深色</button>
+        </div>
         <a class="nav-item" @click="logout()" style="color: var(--apple-red);">
           <span class="nav-icon">
             <svg width="20" height="20" fill="none" stroke="currentColor" viewBox="0 0 24 24">

@@ -9,6 +9,8 @@ document.addEventListener('alpine:init', () => {
 
     // 视图状态
     currentView: 'upload', // 'upload' | 'tasks' | 'settings'
+    // 主题：auto | light | dark（真正的 DOM 切换由 head 内联脚本 window.__applyTheme 完成）
+    theme: localStorage.getItem('faq-theme') || 'auto',
     tasks: [],
     currentTask: null,
     outputContent: '',
@@ -158,6 +160,11 @@ document.addEventListener('alpine:init', () => {
       this.apiKey = '';
       this.authenticated = false;
       localStorage.removeItem('faq-api-key');
+    },
+
+    setTheme(t) {
+      this.theme = t;
+      if (window.__applyTheme) window.__applyTheme(t);
     },
 
     // 加载任务列表
