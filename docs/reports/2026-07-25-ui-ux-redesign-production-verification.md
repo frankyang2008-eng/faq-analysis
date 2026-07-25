@@ -3,7 +3,8 @@
 **日期**：2026-07-25
 **部署版本**：main `8f9b945`（merge: UI/UX 全量重设计，含 skill-optimization 27 commits，HEAD `ba545cb`）
 **目标环境**：115.191.54.21 · 容器 FAQ-V2 · 端口 127.0.0.1:33991
-**结论**：**全部通过（PASS）**，无回归，无需回滚。
+**结论**：**前端部署与功能验证全部通过（PASS）**，无回归，无需回滚。
+**事故记录**：验证期间容器内 OpenClaw Gateway 被 cgroup OOM 杀死（与本次前端改动无关），已于 23:58 重启容器恢复并复验通过，详见第五节。
 
 ---
 
@@ -94,3 +95,32 @@ ssh root@115.191.54.21 'cp -a /usrdata/faq-v2/backup/public.bak-20260725/. /usrd
 ```
 
 bind mount 直读，回滚即时生效，无需重启容器。
+
+## 五、验证期间事故：OpenClaw Gateway OOM（已恢复）
+
+### 时间线（CST）
+
+| 时间 | 事件 |
+|---|---|
+| 23:33 | 预检：容器 healthy（Up 32h），网关正常 |
+| 23:34:55 | E2E 上传 task-20260725-001 |
+| 23:35:02 | **内核 cgroup OOM**：容器 2GiB 限额打满，oom-killer 杀死 openclaw-gateway（RSS ~830MB，自 7/24 起累积；dmesg 首次 OOM 记录） |
+| 23:35:44–23:42 | 分析由 `openclaw agent` CLI 以 embedded 模式在自身进程内完成（gateway.log `[agent/embedded]` 可证），产物真实有效 |
+| 23:35:47 起 | Docker healthcheck 连续失败，容器转 unhealthy；网关仅剩僵尸进程；`unless-stopped` 策略不处理 unhealthy，无自动恢复 |
+| 23:58 | `docker restart FAQ-V2`（0 运行中任务）；网关重启，3 插件加载、openviking 初始化无报错，内存回落 504MiB/2GiB，healthy |
+
+### 根因与诱因
+
+- 根因：容器 2GiB 内存限额下，网关常驻 ~830MB（32h 缓慢增长）+ Node 服务 + 每次 `/api/ready`、healthcheck、触发都会 spawn ~250MB 的 `openclaw` CLI 进程；验证期间多路并发调用叠加，瞬时打满 cgroup。
+- 本次前端改动（仅 public/ 静态文件）与事故无因果关系。
+
+### 验证方法缺陷（已修正）
+
+- `/api/ready` 的 `openclaw:ok` 是 CLI 级探测，**探测不到网关进程死亡（假阳性）**；E2E 后未复查 `docker ps` 健康态导致漏检。
+- 修正：生产验证清单必须包含 `docker ps` 健康态 + 网关端口/进程存活 + gateway.log 无报错三项，且在 E2E 前后各做一次。
+
+### 后续建议
+
+1. 容器内存限额 2GiB 偏紧，建议调至 3–4GiB（需改 docker-compose.v2.yml 并 recreate）
+2. 增加 unhealthy 自动恢复（autoheal 或 gateway 进程监督）
+3. `/api/ready` 的 openclaw 检查改为探测网关端口而非 CLI 可用性
