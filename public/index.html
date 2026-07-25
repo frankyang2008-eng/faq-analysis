@@ -56,7 +56,7 @@
                  placeholder="请输入 API Key"
                  class="input-field">
         </div>
-        <div x-show="authError" class="text-sm text-left" style="color: var(--apple-red)" x-text="authError"></div>
+        <div x-show="authError" class="text-sm text-left" style="color: var(--danger)" x-text="authError"></div>
         <button @click="verifyApiKey()"
                 :disabled="authLoading || !apiKey"
                 class="btn-primary w-full">
@@ -76,7 +76,7 @@
     <aside class="sidebar">
       <div class="sidebar-logo">FAQ 分析平台</div>
       <nav class="sidebar-nav">
-        <a class="nav-item" :class="{'active': currentView==='upload'}" @click="currentView='upload'">
+        <a class="nav-item" :class="{'active': currentView==='upload'}" @click="switchView('upload')">
           <span class="nav-icon">
             <svg width="20" height="20" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"/>
@@ -109,7 +109,7 @@
           <button :class="{'active': theme === 'light'}" @click="setTheme('light')">浅色</button>
           <button :class="{'active': theme === 'dark'}" @click="setTheme('dark')">深色</button>
         </div>
-        <a class="nav-item" @click="logout()" style="color: var(--apple-red);">
+        <a class="nav-item" @click="logout()" style="color: var(--danger);">
           <span class="nav-icon">
             <svg width="20" height="20" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"/>
@@ -349,7 +349,7 @@
           <div class="wizard-footer mt-4">
             <div></div>
             <div class="wizard-footer__right">
-              <button @click="currentView='upload'" class="btn-secondary">
+              <button @click="switchView('upload')" class="btn-secondary">
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/>
                 </svg>
@@ -399,7 +399,7 @@
                               task.status === 'uploaded' ? 'color: var(--apple-blue)' :
                               task.status === 'uploading' ? 'color: var(--apple-blue)' :
                               task.status === 'queue_full' ? 'color: var(--apple-orange)' :
-                              task.status === 'failed' ? 'color: var(--apple-red)' : 'color: var(--apple-text-tertiary)'"
+                              task.status === 'failed' ? 'color: var(--danger)' : 'color: var(--apple-text-tertiary)'"
                       x-text="task.status === 'triggered' ? '✅ 已触发' :
                               task.status === 'uploaded' ? '✅ 已上传' :
                               task.status === 'uploading' ? '🔄 ' + (task.uploadProgress || '上传中...') :
@@ -413,7 +413,7 @@
 
           <div class="wizard-footer mt-4" x-show="batchPhase === 'uploading'">
             <div></div>
-            <button @click="cancelBatch()" class="btn-secondary" style="color: var(--apple-red)">
+            <button @click="cancelBatch()" class="btn-secondary" style="color: var(--danger)">
               取消（保留已完成）
             </button>
           </div>
@@ -605,7 +605,7 @@
                   <!-- 失败提示 -->
                   <div x-show="currentTask && currentTask.status === 'failed'" class="p-6 text-center">
                     <div class="text-3xl mb-3">❌</div>
-                    <p class="text-sm font-medium" style="color: var(--apple-red)">分析失败</p>
+                    <p class="text-sm font-medium" style="color: var(--danger)">分析失败</p>
                     <p class="text-xs mt-2" style="color: var(--apple-text-tertiary)" x-text="currentTask && currentTask.failReason"></p>
                     <!-- 错误详情展示区：当 failReason 比较长时，用代码块样式展示 -->
                     <div x-show="currentTask && currentTask.failReason && currentTask.failReason.length > 50" 
@@ -902,7 +902,7 @@
                     <td class="text-center">
                       <button @click="removeAgent(index)"
                               :disabled="settingsAgents.length <= 1"
-                              class="transition disabled:opacity-30 disabled:cursor-not-allowed" style="color: var(--apple-red)"
+                              class="transition disabled:opacity-30 disabled:cursor-not-allowed" style="color: var(--danger)"
                               title="删除">
                         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/>
