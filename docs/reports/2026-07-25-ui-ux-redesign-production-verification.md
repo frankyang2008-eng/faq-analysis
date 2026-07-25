@@ -121,6 +121,40 @@ bind mount 直读，回滚即时生效，无需重启容器。
 
 ### 后续建议
 
-1. 容器内存限额 2GiB 偏紧，建议调至 3–4GiB（需改 docker-compose.v2.yml 并 recreate）
+1. ~~容器内存限额 2GiB 偏紧，建议调至 3–4GiB~~ **已落实**：2026-07-26 00:4x 已调整为 4GiB 并 recreate（见第六节）
 2. 增加 unhealthy 自动恢复（autoheal 或 gateway 进程监督）
 3. `/api/ready` 的 openclaw 检查改为探测网关端口而非 CLI 可用性
+
+## 六、第二次 OOM 与结构性修复：内存限额 2G → 4G（2026-07-26）
+
+### 时间线（CST）
+
+| 时间 | 事件 |
+|---|---|
+| 00:24:42 | **第二次 cgroup OOM**：oom-killer 再次杀死 openclaw-gateway（RSS ~1032MB，重启后仅 26 分钟即增长至此，期间正在运行用户触发的 task-20260725-002） |
+| 00:24 起 | 容器再次转 unhealthy；任务 002 分析中断（产物 2/3，缺 analysis-report.md） |
+| 00:4x | 用户决策：内存限额调整为 4G。备份 compose 后 `sed` 修改第 141 行 `memory: 2G → 4G`，`docker compose -f docker-compose.v2.yml up -d` recreate |
+| 00:4x | 复验：`docker inspect` Memory=4294967296，healthy，网关 + 3 插件正常加载，内存 443.4MiB/4GiB |
+| recreate 后 | `restoreQueue` 重启恢复将 002 判为产物不完整，进入 3×90s 复查队列 |
+| ~00:5x | 后台看护确认：002 在复查期内转为 **completed**，3 产物齐全，failReason=null，无需人工重触发；容器内存稳定 428.6MiB/4GiB |
+
+### 第二次 OOM 根因（dmesg 进程表核算）
+
+cgroup 内进程总和 ≈ 2.4–2.5GB，结构性超出 2GiB 限额：
+
+| 进程 | RSS |
+|---|---|
+| openclaw-gateway（运行 002 分析 + openviking assemble tokenBudget=857112，sqlite 会话锁持有 359s） | ~1032MB |
+| openclaw-logs（用户 Control UI logs.tail 侧车） | ~459MB |
+| openclaw-openviking 侧车 | ~360MB |
+| openclaw-agent | ~262MB |
+| node（FAQ 平台） | ~85MB |
+| 各类 wrapper | ~270MB |
+
+结论：**2GiB 限额在"网关跑任务 + Control UI 侧车并存"的正常业务形态下必然打满**，与前端部署无因果关系。4GiB 为结构性修复。
+
+### 变更记录与回滚
+
+- 修改文件：`/usrdata/faq-v2/docker-compose.v2.yml` 第 141 行（deploy.resources.limits.memory: 2G → 4G）
+- 备份：`/usrdata/faq-v2/backup/docker-compose.v2.yml.bak-20260726-mem2G`
+- 回滚：还原备份文件后 `docker compose -f docker-compose.v2.yml up -d` recreate 即可
