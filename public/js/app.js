@@ -11,6 +11,13 @@ document.addEventListener('alpine:init', () => {
     currentView: 'upload', // 'upload' | 'tasks' | 'settings'
     // 主题：auto | light | dark（真正的 DOM 切换由 head 内联脚本 window.__applyTheme 完成）
     theme: localStorage.getItem('faq-theme') || 'auto',
+    // 统一确认弹窗（替代原生 alert/confirm）
+    modal: {
+      open: false, title: '', message: '',
+      confirmText: '确定', cancelText: '取消',
+      destructive: false, showCancel: true, dismissible: true,
+    },
+    _modalResolve: null,
     tasks: [],
     currentTask: null,
     outputContent: '',
@@ -167,6 +174,39 @@ document.addEventListener('alpine:init', () => {
       if (window.__applyTheme) window.__applyTheme(t);
     },
 
+    _openModal(opts) {
+      return new Promise((resolve) => {
+        this.modal = {
+          open: true,
+          title: opts.title || '',
+          message: opts.message || '',
+          confirmText: opts.confirmText || '确定',
+          cancelText: opts.cancelText || '取消',
+          destructive: !!opts.destructive,
+          showCancel: opts.showCancel !== false,
+          // 破坏性确认不允许 ESC/遮罩关闭（防误触）
+          dismissible: !opts.destructive,
+        };
+        this._modalResolve = resolve;
+      });
+    },
+
+    appAlert(message, title = '提示') {
+      return this._openModal({ title, message, showCancel: false });
+    },
+
+    appConfirm(message, { title = '请确认', destructive = false, confirmText = '确定' } = {}) {
+      return this._openModal({ title, message, destructive, confirmText });
+    },
+
+    closeModal(result) {
+      this.modal.open = false;
+      if (this._modalResolve) {
+        this._modalResolve(result);
+        this._modalResolve = null;
+      }
+    },
+
     // 加载任务列表
     async loadTasks() {
       try {
@@ -183,7 +223,7 @@ document.addEventListener('alpine:init', () => {
     // 创建任务并上传文档
     async createTask() {
       if (!this.originalFile || !this.faqFile) {
-        alert('请选择原始文档和FAQ文档');
+        this._showToast('请选择原始文档和FAQ文档', 'warning');
         return;
       }
 
@@ -246,7 +286,7 @@ document.addEventListener('alpine:init', () => {
         await this.loadTasks();
         this.currentView = 'tasks';
       } catch (e) {
-        alert('上传失败: ' + e.message);
+        this.appAlert('上传失败: ' + e.message, '上传失败');
       } finally {
         this.loading = false;
         this.uploadStatus = '';
@@ -280,12 +320,12 @@ document.addEventListener('alpine:init', () => {
     // 上传图片并验证（图片检测后使用）
     async uploadImagesForTask() {
       if (!this.currentTaskId) {
-        alert('请选择图片文件');
+        this.appAlert('请选择图片文件');
         return;
       }
       const imageFiles = this.originalImageFiles.length > 0 ? this.originalImageFiles : this.faqImageFiles;
       if (imageFiles.length === 0) {
-        alert('请选择图片文件');
+        this.appAlert('请选择图片文件');
         return;
       }
 
@@ -310,10 +350,10 @@ document.addEventListener('alpine:init', () => {
           // 上传后自动验证
           await this.validateImages();
         } else {
-          alert('图片上传失败: ' + (data.error || '未知错误'));
+          this.appAlert('图片上传失败: ' + (data.error || '未知错误'));
         }
       } catch (e) {
-        alert('上传失败: ' + e.message);
+        this.appAlert('上传失败: ' + e.message);
       } finally {
         this.loading = false;
       }
@@ -328,7 +368,7 @@ document.addEventListener('alpine:init', () => {
         const data = await res.json();
         this.imageValidationResult = data;
       } catch (e) {
-        alert('验证失败: ' + e.message);
+        this.appAlert('验证失败: ' + e.message);
       } finally {
         this.imageValidating = false;
       }
@@ -361,7 +401,7 @@ document.addEventListener('alpine:init', () => {
         // 处理 429 队列已满
         if (res.status === 429) {
           const data = await res.json();
-          alert('⚠️ ' + (data.error || '该 Agent 队列已满，请稍后再试'));
+          this.appAlert(data.error || '该 Agent 队列已满，请稍后再试', '队列已满');
           return;
         }
 
@@ -388,15 +428,15 @@ document.addEventListener('alpine:init', () => {
           }
 
           if (data.warning) {
-            alert(data.warning + (data.manualMessage ? '\n\n手动消息：\n' + data.manualMessage : ''));
+            this.appAlert(data.warning + (data.manualMessage ? '\n\n手动消息：\n' + data.manualMessage : ''), '注意');
           }
           // 开始轮询状态
           this.startPolling(taskId);
         } else {
-          alert('触发分析失败: ' + (data.error || '未知错误'));
+          this.appAlert('触发分析失败: ' + (data.error || '未知错误'));
         }
       } catch (e) {
-        alert('触发失败: ' + e.message);
+        this.appAlert('触发失败: ' + e.message);
       }
     },
 
@@ -536,7 +576,7 @@ document.addEventListener('alpine:init', () => {
     // 批量分析主流程：上传 -> 触发，遇 429 队列满则停止后续触发（策略A）
     async startBatchAnalysis() {
       if (this.batchTasks.length === 0) return;
-      if (!this.batchAgent) { alert('请选择分析 Agent'); return; }
+      if (!this.batchAgent) { this._showToast('请选择分析 Agent', 'warning'); return; }
 
       this.batchAnalyzing = true;
       this.batchPhase = 'uploading';
@@ -559,7 +599,7 @@ document.addEventListener('alpine:init', () => {
 
         const uploadedTasks = this.batchTasks.filter(t => t.status === 'uploaded');
         if (uploadedTasks.length === 0) {
-          alert('所有任务上传失败，请检查后重试');
+          this.appAlert('所有任务上传失败，请检查后重试', '批量上传失败');
           return;
         }
 
@@ -628,7 +668,7 @@ document.addEventListener('alpine:init', () => {
 
     // 删除任务
     async deleteTask(taskId) {
-      if (!confirm('确定要删除此任务吗？删除后无法恢复。')) return;
+      if (!(await this.appConfirm('删除后无法恢复。', { title: '删除此任务？', destructive: true, confirmText: '删除' }))) return;
       try {
         const res = await this.apiFetch(`/api/tasks/${taskId}`, { method: 'DELETE' });
         const data = await res.json();
@@ -639,10 +679,10 @@ document.addEventListener('alpine:init', () => {
           }
           await this.loadTasks();
         } else {
-          alert('删除失败: ' + (data.error || '未知错误'));
+          this.appAlert('删除失败: ' + (data.error || '未知错误'));
         }
       } catch (e) {
-        alert('删除失败: ' + e.message);
+        this.appAlert('删除失败: ' + e.message);
       }
     },
 
@@ -1073,7 +1113,7 @@ document.addEventListener('alpine:init', () => {
     // 放弃任务：标记为 aborted
     async abortTask() {
       if (!this.currentTask) return;
-      if (!confirm('确定要放弃此任务吗？将向 OpenClaw 子进程发送 SIGTERM 终止。')) return;
+      if (!(await this.appConfirm('将向 OpenClaw 子进程发送 SIGTERM 终止。', { title: '放弃此任务？', destructive: true, confirmText: '放弃任务' }))) return;
       try {
         const res = await this.apiFetch(`/api/tasks/${this.currentTask.id}/abort`, { method: 'POST' });
         const data = await res.json();
@@ -1139,7 +1179,7 @@ document.addEventListener('alpine:init', () => {
         document.body.removeChild(a);
         URL.revokeObjectURL(url);
       } catch (e) {
-        alert('下载失败: ' + e.message);
+        this._showToast('下载失败: ' + e.message, 'error');
       }
     },
 
@@ -1191,7 +1231,7 @@ document.addEventListener('alpine:init', () => {
       const imageFiles = files.filter(f => IMAGE_EXTENSIONS.test(f.name));
 
       if (imageFiles.length === 0) {
-        alert('所选目录中没有找到图片文件');
+        this._showToast('所选目录中没有找到图片文件', 'warning');
         return;
       }
 
@@ -1200,13 +1240,13 @@ document.addEventListener('alpine:init', () => {
       const MAX_TOTAL_SIZE = 200 * 1024 * 1024; // 200MB
 
       if (imageFiles.length > MAX_FILES) {
-        alert(`目录中图片文件过多（${imageFiles.length}个），最多支持${MAX_FILES}个`);
+        this.appAlert(`目录中图片文件过多（${imageFiles.length}个），最多支持${MAX_FILES}个`);
         return;
       }
 
       const totalSize = imageFiles.reduce((sum, f) => sum + f.size, 0);
       if (totalSize > MAX_TOTAL_SIZE) {
-        alert(`目录总大小超过限制（${(totalSize / 1024 / 1024).toFixed(1)}MB），最多支持200MB`);
+        this.appAlert(`目录总大小超过限制（${(totalSize / 1024 / 1024).toFixed(1)}MB），最多支持200MB`);
         return;
       }
 
@@ -1243,7 +1283,7 @@ document.addEventListener('alpine:init', () => {
 
         this[statusKey] = `打包完成！${imageFiles.length} 个文件 → ${(zipBlob.size / 1024 / 1024).toFixed(1)}MB`;
       } catch (err) {
-        alert('目录打包失败: ' + err.message);
+        this.appAlert('目录打包失败: ' + err.message);
         console.error('Directory packing error:', err);
       } finally {
         setTimeout(() => {
@@ -1579,19 +1619,19 @@ document.addEventListener('alpine:init', () => {
           this.agents = data.agents;
           const defaultAgent = this.agents.find(a => a.default) || this.agents[0];
           if (defaultAgent) this.selectedAgent = defaultAgent.id;
-          alert('配置保存成功');
+          this._showToast('配置保存成功', 'success');
         } else {
-          alert('保存失败: ' + data.error);
+          this.appAlert('保存失败: ' + data.error);
         }
       } catch (e) {
-        alert('保存失败: ' + e.message);
+        this.appAlert('保存失败: ' + e.message);
       }
     },
 
     // 添加 Agent
     addNewAgent() {
       if (!this.newAgent.id || !this.newAgent.name || !this.newAgent.model) {
-        alert('请填写 ID、名称和模型');
+        this._showToast('请填写 ID、名称和模型', 'warning');
         return;
       }
       this.settingsAgents.push({ ...this.newAgent });
@@ -1602,7 +1642,7 @@ document.addEventListener('alpine:init', () => {
     // 删除 Agent
     removeAgent(index) {
       if (this.settingsAgents.length <= 1) {
-        alert('至少保留一个 Agent');
+        this._showToast('至少保留一个 Agent', 'warning');
         return;
       }
       this.settingsAgents.splice(index, 1);

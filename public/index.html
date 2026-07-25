@@ -1065,6 +1065,20 @@
 
   </div>
 
+  <!-- 统一确认弹窗 -->
+  <div x-show="modal.open" x-cloak class="modal-overlay"
+       @keydown.escape.window="modal.open && modal.dismissible && closeModal(false)">
+    <div class="modal-backdrop" @click="modal.dismissible && closeModal(false)"></div>
+    <div class="modal-card" role="dialog" aria-modal="true">
+      <h3 class="modal-title" x-text="modal.title"></h3>
+      <p class="modal-message" x-text="modal.message"></p>
+      <div class="modal-actions">
+        <button x-show="modal.showCancel" class="btn-secondary" @click="closeModal(false)" x-text="modal.cancelText"></button>
+        <button class="btn-primary" :class="{'modal-btn--danger': modal.destructive}" @click="closeModal(true)" x-text="modal.confirmText"></button>
+      </div>
+    </div>
+  </div>
+
   <script src="/js/taskDisplay.js"></script>
   <script src="/js/batchAnalyzer.js"></script>
   <script src="/js/app.js"></script>
