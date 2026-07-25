@@ -444,8 +444,8 @@ select.input-field {
 }
 
 .badge-queued {
-  background: rgba(88, 86, 214, 0.1);
-  color: #5856D6;
+  background: var(--accent-soft);
+  color: var(--accent);
   animation: pulse 2s ease-in-out infinite;
 }
 
@@ -1072,7 +1072,7 @@ select.input-field {
   left: 0;
   right: 0;
   height: 4px;
-  background: linear-gradient(90deg, var(--apple-blue) 0%, #5856D6 50%, var(--apple-green) 100%);
+  background: linear-gradient(90deg, var(--apple-blue) 0%, var(--accent) 50%, var(--apple-green) 100%);
   opacity: 0.85;
 }
 
@@ -1701,7 +1701,7 @@ select.input-field {
 }
 
 .status-dot-pending { background: var(--apple-gray-400); }
-.status-dot-queued { background: #5856D6; animation: blink 1.5s infinite; }
+.status-dot-queued { background: var(--accent); animation: blink 1.5s infinite; }
 .status-dot-analyzing { background: var(--apple-orange); animation: blink 1.5s infinite; }
 .status-dot-completed { background: var(--apple-green); }
 .status-dot-failed { background: var(--apple-red); }
@@ -2089,7 +2089,7 @@ select.input-field {
 /* thinking / tool / toolResult 子块 */
 .chat-thinking {
   background: rgba(88, 86, 214, 0.06);
-  border-left: 3px solid #5856D6;
+  border-left: 3px solid var(--accent);
   padding: 6px 10px;
   margin: 4px 0;
   border-radius: 4px;
