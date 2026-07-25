@@ -719,6 +719,11 @@ document.addEventListener('alpine:init', () => {
         } catch (_) { /* ignore */ }
       });
 
+      es.addEventListener('terminal', () => {
+        // 后端终态后仅保留心跳，不再有新事件，主动断开避免 live-dot 恒绿误导
+        this.closeSse();
+      });
+
       es.onerror = () => {
         // 浏览器会自动重连；此处仅更新视觉状态
         this.sseStatus = 'error';
@@ -1000,6 +1005,8 @@ document.addEventListener('alpine:init', () => {
           this.appAlert('放弃当前进程失败：' + e.message + '，已中止重试', '重试失败');
           return;
         }
+        // 重试会生成新 sessionKey，旧 SSE 绑定旧会话，必须断开由切 Tab 重开
+        this.closeSse();
         await this.triggerAnalysis(taskId);
       } finally {
         this.retrying = false;
