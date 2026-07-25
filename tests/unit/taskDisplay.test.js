@@ -5,6 +5,7 @@ const {
   displayStatusMeta,
   resolveQueuePosition,
   formatElapsed,
+  formatAgo,
 } = require('../../public/js/taskDisplay');
 
 describe('deriveDisplayStatus', () => {
@@ -123,5 +124,36 @@ describe('formatElapsed', () => {
     expect(formatElapsed('', now)).toBe('');
     expect(formatElapsed('not-a-date', now)).toBe('');
     expect(formatElapsed('2026-07-25T10:00:00Z', NaN)).toBe('');
+  });
+});
+
+describe('formatAgo', () => {
+  const now = Date.parse('2026-07-25T10:05:30Z');
+
+  test('不足 60 秒显示 Ns 前', () => {
+    expect(formatAgo(now - 5 * 1000, now)).toBe('5s 前');
+    expect(formatAgo(now, now)).toBe('0s 前');
+    expect(formatAgo(now - 59 * 1000, now)).toBe('59s 前');
+  });
+
+  test('满 60 秒不足 1 小时显示 Nmin 前', () => {
+    expect(formatAgo(now - 60 * 1000, now)).toBe('1min 前');
+    expect(formatAgo(now - 150 * 1000, now)).toBe('2min 前');
+    expect(formatAgo(now - 3599 * 1000, now)).toBe('59min 前');
+  });
+
+  test('满 1 小时显示 Nh 前', () => {
+    expect(formatAgo(now - 3600 * 1000, now)).toBe('1h 前');
+    expect(formatAgo(now - 7300 * 1000, now)).toBe('2h 前');
+  });
+
+  test('负值钳制为 0s 前', () => {
+    expect(formatAgo(now + 5000, now)).toBe('0s 前');
+  });
+
+  test('空/非法输入返回空串', () => {
+    expect(formatAgo(null, now)).toBe('');
+    expect(formatAgo(NaN, now)).toBe('');
+    expect(formatAgo(now - 1000, NaN)).toBe('');
   });
 });

@@ -336,7 +336,9 @@ document.addEventListener('alpine:init', () => {
 
       // 构造批量任务项，快照当前表单状态
       const taskItem = {
-        id: crypto.randomUUID(),
+        id: (typeof crypto !== 'undefined' && crypto.randomUUID)
+          ? crypto.randomUUID()
+          : Date.now() + '-' + Math.random().toString(36).slice(2),
         originalFile: this.originalFile,
         faqFile: this.faqFile,
         originalImageFiles: [...this.originalImageFiles],
@@ -495,13 +497,19 @@ document.addEventListener('alpine:init', () => {
       }
     },
 
-    // 统一 Toast：右上角堆叠胶囊，自动消退
-    _showToast(message, type = 'info', duration = 4000) {
+    // 统一 Toast：右上角堆叠胶囊，自动消退；error 停留更久，未知类型回退 info
+    _showToast(message, type = 'info', duration) {
+      const safeType = ['success', 'info', 'warning', 'error'].includes(type) ? type : 'info';
+      const ms = Number.isFinite(duration) ? duration : (safeType === 'error' ? 6000 : 4000);
       const id = ++this._toastSeq;
-      this.toasts.push({ id, type, message });
+      this.toasts.push({ id, type: safeType, message, leaving: false });
       setTimeout(() => {
-        this.toasts = this.toasts.filter(t => t.id !== id);
-      }, duration);
+        const t = this.toasts.find(t => t.id === id);
+        if (t) t.leaving = true;
+        setTimeout(() => {
+          this.toasts = this.toasts.filter(t => t.id !== id);
+        }, 200);
+      }, ms);
     },
 
     // 删除任务
@@ -621,6 +629,12 @@ document.addEventListener('alpine:init', () => {
         this.currentTask = data.task;
         this.outputFiles = (data.output && data.output.files) || [];
         this.scoreSummary = data.scoreSummary || null;
+        this.lastRefreshedAt = Date.now();
+
+        if (this.currentTask && (this.currentTask.status === 'failed' || this.currentTask.status === 'aborted')
+            && this.currentTask.agentId && this.agents.some(a => a.id === this.currentTask.agentId)) {
+          this.selectedAgent = this.currentTask.agentId;
+        }
 
         if (this.outputFiles.length > 0) {
           const fileRes = await this.apiFetch('/api/tasks/' + taskId + '/output/' + this.outputFiles[0]);
@@ -1478,6 +1492,7 @@ document.addEventListener('alpine:init', () => {
         const data = await res.json();
         if (data.success) {
           this.agents = data.agents || [];
+          // 注意：selectTask 的 failed/aborted agent 预选依赖 agents 已就绪，此处仅设默认值，勿在其后覆盖 selectedAgent
           const defaultAgent = this.agents.find(a => a.default) || this.agents[0];
           if (defaultAgent) {
             this.selectedAgent = defaultAgent.id;

@@ -45,9 +45,17 @@ function formatElapsed(startIso, nowMs) {
   return h > 0 ? h + ':' + mmss : mmss;
 }
 
+function formatAgo(fromMs, nowMs) {
+  if (!Number.isFinite(fromMs) || !Number.isFinite(nowMs)) return '';
+  const sec = Math.max(0, Math.floor((nowMs - fromMs) / 1000));
+  if (sec < 60) return sec + 's 前';
+  if (sec < 3600) return Math.floor(sec / 60) + 'min 前';
+  return Math.floor(sec / 3600) + 'h 前';
+}
+
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { DISPLAY_STATUS_META, deriveDisplayStatus, displayStatusMeta, resolveQueuePosition, formatElapsed };
+  module.exports = { DISPLAY_STATUS_META, deriveDisplayStatus, displayStatusMeta, resolveQueuePosition, formatElapsed, formatAgo };
 }
 if (typeof window !== 'undefined') {
-  window.TaskDisplay = { DISPLAY_STATUS_META, deriveDisplayStatus, displayStatusMeta, resolveQueuePosition, formatElapsed };
+  window.TaskDisplay = { DISPLAY_STATUS_META, deriveDisplayStatus, displayStatusMeta, resolveQueuePosition, formatElapsed, formatAgo };
 }
