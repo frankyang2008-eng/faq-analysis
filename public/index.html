@@ -1009,7 +1009,7 @@
   <!-- 统一 Toast 堆叠 -->
   <div class="toast-stack" x-cloak aria-live="polite">
     <template x-for="t in toasts" :key="t.id">
-      <div class="toast-item" role="alert" :class="['toast-item--' + t.type, t.leaving ? 'toast-item--leaving' : '']">
+      <div class="toast-item" :role="(t.type === 'error' || t.type === 'warning') ? 'alert' : 'status'" :class="['toast-item--' + t.type, t.leaving ? 'toast-item--leaving' : '']">
         <span class="toast-item__icon"
               x-text="({ success: '✓', info: 'ℹ', warning: '⚠', error: '✕' })[t.type] || 'ℹ'"></span>
         <span class="toast-item__text" x-text="t.message"></span>

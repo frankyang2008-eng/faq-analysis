@@ -631,8 +631,11 @@ document.addEventListener('alpine:init', () => {
         this.scoreSummary = data.scoreSummary || null;
         this.lastRefreshedAt = Date.now();
 
+        // 仅当 selectedAgent 仍是默认值时预选失败任务的 agent，避免覆盖用户手动选择
+        const defaultAgentId = (this.agents.find(a => a.default) || this.agents[0] || {}).id;
         if (this.currentTask && (this.currentTask.status === 'failed' || this.currentTask.status === 'aborted')
-            && this.currentTask.agentId && this.agents.some(a => a.id === this.currentTask.agentId)) {
+            && this.currentTask.agentId && this.agents.some(a => a.id === this.currentTask.agentId)
+            && (!this.selectedAgent || this.selectedAgent === defaultAgentId)) {
           this.selectedAgent = this.currentTask.agentId;
         }
 
