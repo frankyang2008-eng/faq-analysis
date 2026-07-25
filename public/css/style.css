@@ -252,7 +252,7 @@ a:hover {
 
 /* --- Card --- */
 .card-static {
-  background: #FFFFFF;
+  background: var(--bg-elevated);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-md);
   padding: 24px;
@@ -369,7 +369,7 @@ a:hover {
   font-size: 14px;
   font-family: inherit;
   color: var(--apple-text-primary);
-  background: #FFFFFF;
+  background: var(--bg-elevated);
   transition: var(--transition);
   outline: none;
 }
@@ -1588,7 +1588,7 @@ select.input-field {
   border-radius: var(--radius-lg);
   overflow: hidden;
   border: 1px solid var(--apple-gray-border);
-  background: white;
+  background: var(--bg-elevated);
 }
 
 .task-list-panel {
