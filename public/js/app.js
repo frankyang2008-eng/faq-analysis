@@ -49,6 +49,10 @@ document.addEventListener('alpine:init', () => {
     // 上传文件
     originalFile: null,
     faqFile: null,
+    originalSelectedAt: null,
+    faqSelectedAt: null,
+    originalLocalRefs: [],
+    faqLocalRefs: [],
 
     // 原始文档图片
     originalImageFiles: [],
@@ -65,13 +69,6 @@ document.addEventListener('alpine:init', () => {
     // 上传进度
     uploadStatus: '',
 
-    // 图片引用检测状态
-    imageRefsDetected: false,
-    detectedImageRefs: null,
-    currentTaskId: null,
-    imageValidationResult: null,
-    imageValidating: false,
-
     // 拖拽状态
     dragover: { original: false, faq: false },
 
@@ -86,14 +83,6 @@ document.addEventListener('alpine:init', () => {
     settingsAgents: [],
     showAddForm: false,
     newAgent: { id: '', name: '', model: '', thinking: 'high', timeout: 600, default: false },
-
-    // 向导状态
-    currentStep: 1,
-    totalSteps: 2,
-    stepConfig: [
-      { num: 1, title: '上传原始文档', subtitle: '技术参考文档（.md 格式）' },
-      { num: 2, title: '上传FAQ文档', subtitle: '待分析的FAQ文档（.md 格式）' },
-    ],
 
     // 初始化
     init() {
@@ -223,83 +212,14 @@ document.addEventListener('alpine:init', () => {
       }
     },
 
-    // 创建任务并上传文档
-    async createTask() {
-      if (!this.originalFile || !this.faqFile) {
-        this._showToast('请选择原始文档和FAQ文档', 'warning');
-        return;
-      }
-
-      this.loading = true;
-      this.uploadStatus = '正在上传文档...';
-      try {
-        // 1. 上传文档
-        const formData = new FormData();
-        formData.append('original', this.originalFile);
-        formData.append('faq', this.faqFile);
-
-        const res = await this.apiFetch('/api/upload', { method: 'POST', body: formData });
-        const data = await res.json();
-
-        if (!data.success) throw new Error(data.error || '上传失败');
-
-        const taskId = data.task.id;
-
-        // 2. 上传原始文档图片（如有）
-        if (this.originalImageFiles.length > 0) {
-          this.uploadStatus = '正在上传原始文档图片...';
-          const imgForm = new FormData();
-          for (const f of this.originalImageFiles) {
-            imgForm.append('images', f);
-          }
-          if (this.originalImageFiles.length === 1 && this.originalImageFiles[0].name === '__directory_upload__.zip') {
-            imgForm.append('isDirectoryZip', 'true');
-          }
-          await this.apiFetch(`/api/upload/${taskId}/images`, { method: 'POST', body: imgForm });
-        }
-
-        // 3. 上传FAQ文档图片（如有）
-        if (this.faqImageFiles.length > 0) {
-          this.uploadStatus = '正在上传FAQ文档图片...';
-          const imgForm = new FormData();
-          for (const f of this.faqImageFiles) {
-            imgForm.append('images', f);
-          }
-          if (this.faqImageFiles.length === 1 && this.faqImageFiles[0].name === '__directory_upload__.zip') {
-            imgForm.append('isDirectoryZip', 'true');
-          }
-          await this.apiFetch(`/api/upload/${taskId}/images`, { method: 'POST', body: imgForm });
-        }
-
-        // 4. 检查图片引用
-        if (data.imageRefs && data.imageRefs.hasLocalRefs &&
-            this.originalImageFiles.length === 0 && this.faqImageFiles.length === 0) {
-          // 有图片引用但未上传图片 → 提示用户
-          this.imageRefsDetected = true;
-          this.detectedImageRefs = data.imageRefs;
-          this.currentTaskId = taskId;
-          this.uploadStatus = '';
-          this.loading = false;
-          return;
-        }
-
-        // 5. 完成
-        this.uploadStatus = '任务创建成功！';
-        this.resetUploadForm();
-        await this.loadTasks();
-        this.currentView = 'tasks';
-      } catch (e) {
-        this.appAlert('上传失败: ' + e.message, '上传失败');
-      } finally {
-        this.loading = false;
-        this.uploadStatus = '';
-      }
-    },
-
     // 重置上传表单
     resetUploadForm() {
       this.originalFile = null;
       this.faqFile = null;
+      this.originalSelectedAt = null;
+      this.faqSelectedAt = null;
+      this.originalLocalRefs = [];
+      this.faqLocalRefs = [];
       this.originalImageFiles = [];
       this.originalDirectoryFiles = [];
       this.originalDirPacking = false;
@@ -309,87 +229,10 @@ document.addEventListener('alpine:init', () => {
       this.faqDirPacking = false;
       this.faqDirPackingStatus = '';
       this.uploadStatus = '';
-      this.imageRefsDetected = false;
-      this.detectedImageRefs = null;
-      this.currentTaskId = null;
-      this.imageValidationResult = null;
-      this.currentStep = 1;
       // 同步清空 DOM input.value（双重保险）
       // 防止任务创建后用户选相同文件名时 change 事件不触发
       if (this.$refs.originalInput) this.$refs.originalInput.value = '';
       if (this.$refs.faqInput) this.$refs.faqInput.value = '';
-    },
-
-    // 上传图片并验证（图片检测后使用）
-    async uploadImagesForTask() {
-      if (!this.currentTaskId) {
-        this.appAlert('请选择图片文件');
-        return;
-      }
-      const imageFiles = this.originalImageFiles.length > 0 ? this.originalImageFiles : this.faqImageFiles;
-      if (imageFiles.length === 0) {
-        this.appAlert('请选择图片文件');
-        return;
-      }
-
-      this.loading = true;
-      try {
-        const imgForm = new FormData();
-        for (const f of imageFiles) {
-          imgForm.append('images', f);
-        }
-
-        // 如果是目录上传（文件名为 __directory_upload__.zip），标记为目录 ZIP
-        if (imageFiles.length === 1 && imageFiles[0].name === '__directory_upload__.zip') {
-          imgForm.append('isDirectoryZip', 'true');
-        }
-
-        const res = await this.apiFetch(`/api/upload/${this.currentTaskId}/images`, {
-          method: 'POST',
-          body: imgForm
-        });
-        const data = await res.json();
-        if (data.success) {
-          // 上传后自动验证
-          await this.validateImages();
-        } else {
-          this.appAlert('图片上传失败: ' + (data.error || '未知错误'));
-        }
-      } catch (e) {
-        this.appAlert('上传失败: ' + e.message);
-      } finally {
-        this.loading = false;
-      }
-    },
-
-    // 验证图片完整性
-    async validateImages() {
-      if (!this.currentTaskId) return;
-      this.imageValidating = true;
-      try {
-        const res = await this.apiFetch(`/api/upload/${this.currentTaskId}/images/validate`);
-        const data = await res.json();
-        this.imageValidationResult = data;
-      } catch (e) {
-        this.appAlert('验证失败: ' + e.message);
-      } finally {
-        this.imageValidating = false;
-      }
-    },
-
-    // 完成任务创建（图片验证通过后）
-    async finishTaskCreation() {
-      this.resetUploadForm();
-      await this.loadTasks();
-      this.currentView = 'tasks';
-    },
-
-    // 跳过图片引用警告
-    async skipImageWarning() {
-      this.imageRefsDetected = false;
-      this.resetUploadForm();
-      await this.loadTasks();
-      this.currentView = 'tasks';
     },
 
     // 触发分析
@@ -443,35 +286,32 @@ document.addEventListener('alpine:init', () => {
       }
     },
 
-    // 前端图片引用检测：扫描原始文件与 FAQ 文件中的本地图片引用
-    async _detectImageRefsFrontend(originalFile, faqFile) {
-      // 匹配 Markdown 图片语法 ![alt](src)
+    // 单文件本地图片引用扫描（选中即扫，就地提示）
+    async _scanLocalRefs(file) {
       const mdRegex = /!\[[^\]]*\]\(([^)]+)\)/g;
-      // 匹配 HTML <img src="..."> 标签
       const htmlRegex = /<img[^>]+src=["']([^"']+)["'][^>]*>/gi;
-      const localRefs = [];
-
-      // 遍历原始文件与 FAQ 文件，提取本地图片引用
-      for (const file of [originalFile, faqFile]) {
-        const text = await file.text();
-        let match;
-        // 提取 Markdown 图片引用，排除 http(s) 绝对地址
-        while ((match = mdRegex.exec(text)) !== null) {
-          if (!/^https?:\/\//i.test(match[1].trim())) localRefs.push(match[1].trim());
-        }
-        // 提取 HTML 图片引用，排除 http(s) 绝对地址
-        while ((match = htmlRegex.exec(text)) !== null) {
-          if (!/^https?:\/\//i.test(match[1].trim())) localRefs.push(match[1].trim());
-        }
+      const refs = [];
+      const text = await file.text();
+      let match;
+      while ((match = mdRegex.exec(text)) !== null) {
+        if (!/^https?:\/\//i.test(match[1].trim())) refs.push(match[1].trim());
       }
+      while ((match = htmlRegex.exec(text)) !== null) {
+        if (!/^https?:\/\//i.test(match[1].trim())) refs.push(match[1].trim());
+      }
+      return [...new Set(refs)];
+    },
 
-      // 去重后返回检测结果
-      const uniqueRefs = [...new Set(localRefs)];
-      return {
-        hasLocalRefs: uniqueRefs.length > 0,
-        localRefs: uniqueRefs,
-        count: uniqueRefs.length,
-      };
+    clearSelectedFile(type) {
+      if (type === 'original') {
+        this.originalFile = null;
+        this.originalSelectedAt = null;
+        this.originalLocalRefs = [];
+      } else {
+        this.faqFile = null;
+        this.faqSelectedAt = null;
+        this.faqLocalRefs = [];
+      }
     },
 
     // 将当前上传表单的内容加入批量任务队列
@@ -479,10 +319,9 @@ document.addEventListener('alpine:init', () => {
       // 缺少原始文件或 FAQ 文件时直接返回，不加入队列
       if (!this.originalFile || !this.faqFile) return;
 
-      // 复用前端图片引用检测逻辑，识别当前文件中的本地图片引用
-      const imageRefs = await this._detectImageRefsFrontend(
-        this.originalFile, this.faqFile
-      );
+      // 复用选中时已扫描的本地图片引用结果
+      const uniqueRefs = [...new Set([...this.originalLocalRefs, ...this.faqLocalRefs])];
+      const imageRefs = { hasLocalRefs: uniqueRefs.length > 0, localRefs: uniqueRefs, count: uniqueRefs.length };
 
       // 构造批量任务项，快照当前表单状态
       const taskItem = {
@@ -1172,31 +1011,34 @@ document.addEventListener('alpine:init', () => {
     },
 
     // 文件选择处理
-    handleFileSelect(event, type) {
+    async handleFileSelect(event, type) {
       const files = event.target.files;
       if (type === 'original' && files[0]) {
         this.originalFile = files[0];
-        // 不再自动跳到下一步：用户可能还要选图片目录（可选），
-        // 让用户自行确认后点"下一步"按钮。
+        this.originalSelectedAt = Date.now();
+        this.originalLocalRefs = await this._scanLocalRefs(files[0]);
       } else if (type === 'faq' && files[0]) {
         this.faqFile = files[0];
+        this.faqSelectedAt = Date.now();
+        this.faqLocalRefs = await this._scanLocalRefs(files[0]);
       }
       // 重置 input.value，确保下次选"相同文件"也能触发 change 事件
-      // （HTML input type=file 经典 bug：浏览器判定 value 未变就不派发 change）
-      // 与 handleDirectorySelect 保持一致的处理方式
       event.target.value = '';
     },
 
     // 文件拖拽处理
-    handleDrop(event, type) {
+    async handleDrop(event, type) {
       event.preventDefault();
       this.dragover[type] = false;
       const files = event.dataTransfer.files;
       if (type === 'original' && files[0]) {
         this.originalFile = files[0];
-        // 同 handleFileSelect：不自动 nextStep，让用户继续选图片目录或主动点"下一步"
+        this.originalSelectedAt = Date.now();
+        this.originalLocalRefs = await this._scanLocalRefs(files[0]);
       } else if (type === 'faq' && files[0]) {
         this.faqFile = files[0];
+        this.faqSelectedAt = Date.now();
+        this.faqLocalRefs = await this._scanLocalRefs(files[0]);
       }
     },
 
@@ -1639,31 +1481,6 @@ document.addEventListener('alpine:init', () => {
     // 设置默认 Agent
     setDefaultAgent(index) {
       this.settingsAgents.forEach((a, i) => a.default = (i === index));
-    },
-
-    // 向导导航方法
-    getStepStatus(stepNum) {
-      if (stepNum === 1) return this.originalFile ? 'completed' : (this.currentStep === 1 ? 'active' : 'pending');
-      if (stepNum === 2) return this.faqFile ? 'completed' : (this.currentStep === 2 ? 'active' : 'pending');
-      return 'pending';
-    },
-
-    canGoToStep(stepNum) {
-      if (stepNum === 1) return true;
-      if (stepNum === 2) return !!this.originalFile;
-      return false;
-    },
-
-    goToStep(stepNum) {
-      if (this.canGoToStep(stepNum)) this.currentStep = stepNum;
-    },
-
-    nextStep() {
-      if (this.currentStep < this.totalSteps && this.canGoToStep(this.currentStep + 1)) this.currentStep++;
-    },
-
-    prevStep() {
-      if (this.currentStep > 1) this.currentStep--;
     }
   }));
 });

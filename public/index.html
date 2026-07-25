@@ -124,255 +124,167 @@
     <main class="main-content">
 
       <!-- ==================== 上传管理 ==================== -->
-      <div x-show="currentView === 'upload'" class="fade-in upload-wizard">
+      <div x-show="currentView === 'upload'" class="fade-in">
         <div class="page-header">
           <h1 class="page-title">上传管理</h1>
-          <p class="page-subtitle">上传文档并创建分析任务</p>
+          <p class="page-subtitle">选择原始文档与 FAQ 文档，比对确认后加入批次</p>
         </div>
 
-        <!-- 向导进度条 -->
-        <div class="wizard-progress">
-          <template x-for="step in stepConfig" :key="step.num">
-            <div style="display: contents;">
-              <!-- 步骤节点 -->
-              <div class="wizard-step"
-                   :class="{
-                     'active': currentStep === step.num,
-                     'completed': getStepStatus(step.num) === 'completed',
-                     'wizard-step--disabled': !canGoToStep(step.num)
-                   }"
-                   @click="goToStep(step.num)">
-                <div class="wizard-step-circle">
-                  <template x-if="getStepStatus(step.num) === 'completed'">
-                    <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M5 13l4 4L19 7"/>
-                    </svg>
-                  </template>
-                  <template x-if="getStepStatus(step.num) !== 'completed'">
-                    <span x-text="step.num"></span>
-                  </template>
+        <div class="upload-columns">
+          <!-- 左栏：原始文档 -->
+          <section class="upload-column">
+            <header class="upload-column__header">
+              <span class="file-badge file-badge--original">原</span>
+              <div>
+                <h3 class="upload-column__title">① 原始文档</h3>
+                <p class="upload-column__subtitle">唯一权威源（.md 格式）</p>
+              </div>
+            </header>
+
+            <div class="drop-zone"
+                 :class="{ 'dragover': dragover.original, 'has-file': originalFile }"
+                 @drop="handleDrop($event, 'original')"
+                 @dragover="handleDragOver($event, 'original')"
+                 @dragleave="handleDragLeave('original')"
+                 @click="$refs.originalInput.click()">
+              <input type="file" x-ref="originalInput" accept=".md" class="hidden"
+                     @change="handleFileSelect($event, 'original')">
+              <div x-show="!originalFile">
+                <svg class="w-10 h-10 mx-auto mb-3" style="color: var(--gray-400)" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"/>
+                </svg>
+                <p class="drop-text">拖拽文件到此处，或 <span style="color: var(--accent); font-weight: 500">点击选择</span></p>
+                <p class="drop-hint">仅支持 .md 文件</p>
+              </div>
+              <p x-show="originalFile" class="drop-text" style="color: var(--success)">已选择，可点击重新选择</p>
+            </div>
+
+            <!-- 文件卡片：完整文件名换行展示，供比对确认 -->
+            <div x-show="originalFile" class="file-card">
+              <div class="file-card__head">
+                <span class="file-badge file-badge--original">原</span>
+                <button class="file-card__remove" @click="clearSelectedFile('original')" title="移除文件">✕</button>
+              </div>
+              <p class="file-card__name" x-text="originalFile && originalFile.name"></p>
+              <p class="file-card__meta">
+                <span x-text="originalFile ? (originalFile.size / 1024).toFixed(1) + ' KB' : ''"></span>
+                <span x-text="originalSelectedAt ? '选择于 ' + formatTime(originalSelectedAt) : ''"></span>
+              </p>
+              <p x-show="originalLocalRefs.length > 0" class="file-card__hint">
+                检测到 <span x-text="originalLocalRefs.length"></span> 处本地图片引用，建议在下方添加图片目录
+              </p>
+            </div>
+
+            <!-- 图片目录（可选） -->
+            <div class="mt-4 pt-4" style="border-top: 1px solid var(--border)">
+              <div class="flex items-center gap-3 mb-2">
+                <span class="text-sm font-medium" style="color: var(--text-secondary)">图片目录（可选）</span>
+                <button type="button" @click="$refs.originalDirInput.click()" class="btn-secondary text-sm">选择目录</button>
+              </div>
+              <input type="file" x-ref="originalDirInput" webkitdirectory directory multiple class="hidden"
+                     @change="handleDirectorySelect($event, 'original')">
+              <div x-show="originalDirPacking" class="mt-2 p-3 rounded-lg" style="background: var(--accent-soft)">
+                <div class="flex items-center gap-2">
+                  <span class="loader loader-sm"></span>
+                  <span class="text-sm" style="color: var(--accent)" x-text="originalDirPackingStatus"></span>
                 </div>
-                <span class="wizard-step-label" x-text="step.title"></span>
               </div>
-              <!-- 连接线（最后一个步骤后不显示） -->
-              <div x-show="step.num < totalSteps"
-                   class="wizard-connector"
-                   :class="{
-                     'completed': getStepStatus(step.num) === 'completed',
-                     'active': currentStep === step.num && getStepStatus(step.num) !== 'completed'
-                   }">
-              </div>
-            </div>
-          </template>
-        </div>
-
-        <!-- ====== Step 1: 上传原始文档 ====== -->
-        <div x-show="currentStep === 1" class="wizard-card wizard-step-enter" :key="'step1-' + currentStep">
-          <div class="wizard-card__header">
-            <div class="wizard-card__badge">1</div>
-            <div>
-              <h3 class="wizard-card__title">上传原始文档</h3>
-              <p class="wizard-card__subtitle">技术参考文档（.md 格式）</p>
-            </div>
-          </div>
-
-          <div class="drop-zone"
-               :class="{ 'dragover': dragover.original, 'has-file': originalFile }"
-               @drop="handleDrop($event, 'original')"
-               @dragover="handleDragOver($event, 'original')"
-               @dragleave="handleDragLeave('original')"
-               @click="$refs.originalInput.click()">
-            <input type="file" x-ref="originalInput" accept=".md" class="hidden"
-                   @change="handleFileSelect($event, 'original')">
-            <template x-if="!originalFile">
-              <div>
-                <svg class="w-10 h-10 mx-auto mb-3" style="color: var(--apple-gray-400)" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"/>
-                </svg>
-                <p class="drop-text">拖拽文件到此处，或 <span style="color: var(--apple-blue); font-weight: 500">点击选择</span></p>
-                <p class="drop-hint">仅支持 .md 文件</p>
-              </div>
-            </template>
-            <template x-if="originalFile">
-              <div class="flex items-center justify-center gap-2">
-                <svg class="w-5 h-5" style="color: var(--apple-green)" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/>
-                </svg>
-                <span class="font-medium" x-text="originalFile.name"></span>
-                <span class="text-xs" style="color: var(--apple-text-tertiary)" x-text="'(' + (originalFile.size / 1024).toFixed(1) + ' KB)'"></span>
-              </div>
-            </template>
-          </div>
-
-          <!-- 图片目录选择（可选） -->
-          <div class="mt-4 pt-4" style="border-top: 1px solid var(--apple-border)">
-            <div class="flex items-center gap-3 mb-2">
-              <span class="text-sm font-medium" style="color: var(--apple-text-secondary)">图片目录（可选）</span>
-              <button type="button" @click="$refs.originalDirInput.click()" class="btn-secondary text-sm">
-                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/>
-                </svg>
-                选择目录
-              </button>
-              <span class="text-xs" style="color: var(--apple-text-tertiary)">支持选择图片目录，自动打包上传</span>
-            </div>
-            <input type="file" x-ref="originalDirInput" webkitdirectory directory multiple class="hidden"
-                   @change="handleDirectorySelect($event, 'original')">
-
-            <!-- 打包进度 -->
-            <div x-show="originalDirPacking" class="mt-2 p-3 rounded-lg" style="background: rgba(0, 122, 255, 0.06)">
-              <div class="flex items-center gap-2">
-                <span class="loader loader-sm"></span>
-                <span class="text-sm" style="color: var(--apple-blue)" x-text="originalDirPackingStatus"></span>
-              </div>
-            </div>
-
-            <!-- 已选文件显示 -->
-            <div x-show="originalImageFiles.length > 0" class="mt-2">
-              <div class="file-item">
-                <svg class="w-4 h-4 flex-shrink-0" style="color: var(--apple-blue)" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/>
-                </svg>
-                <span class="flex-1 truncate font-medium" style="color: var(--apple-blue)" x-text="'图片目录: ' + originalDirectoryFiles.length + ' 个文件'"></span>
-                <span class="text-xs" style="color: var(--apple-text-tertiary)" x-text="(originalImageFiles[0].size / 1024 / 1024).toFixed(1) + ' MB'"></span>
-                <button @click="originalImageFiles = []; originalDirectoryFiles = [];" style="color: var(--apple-red)" class="ml-2">
-                  <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
-                  </svg>
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <div class="wizard-footer">
-            <div></div>
-            <div class="wizard-footer__right">
-              <button @click="nextStep()" :disabled="!originalFile" class="btn-primary">
-                下一步
-                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/>
-                </svg>
-              </button>
-            </div>
-          </div>
-        </div>
-
-        <!-- ====== Step 2: 上传FAQ文档 ====== -->
-        <div x-show="currentStep === 2" class="wizard-card wizard-step-enter" :key="'step2-' + currentStep">
-          <div class="wizard-card__header">
-            <div class="wizard-card__badge">2</div>
-            <div>
-              <h3 class="wizard-card__title">上传FAQ文档</h3>
-              <p class="wizard-card__subtitle">待分析的FAQ文档（.md 格式）</p>
-            </div>
-          </div>
-
-          <div class="drop-zone"
-               :class="{ 'dragover': dragover.faq, 'has-file': faqFile }"
-               @drop="handleDrop($event, 'faq')"
-               @dragover="handleDragOver($event, 'faq')"
-               @dragleave="handleDragLeave('faq')"
-               @click="$refs.faqInput.click()">
-            <input type="file" x-ref="faqInput" accept=".md" class="hidden"
-                   @change="handleFileSelect($event, 'faq')">
-            <template x-if="!faqFile">
-              <div>
-                <svg class="w-10 h-10 mx-auto mb-3" style="color: var(--apple-gray-400)" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"/>
-                </svg>
-                <p class="drop-text">拖拽文件到此处，或 <span style="color: var(--apple-blue); font-weight: 500">点击选择</span></p>
-                <p class="drop-hint">仅支持 .md 文件</p>
-              </div>
-            </template>
-            <template x-if="faqFile">
-              <div class="flex items-center justify-center gap-2">
-                <svg class="w-5 h-5" style="color: var(--apple-green)" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/>
-                </svg>
-                <span class="font-medium" x-text="faqFile.name"></span>
-                <span class="text-xs" style="color: var(--apple-text-tertiary)" x-text="'(' + (faqFile.size / 1024).toFixed(1) + ' KB)'"></span>
-              </div>
-            </template>
-          </div>
-
-          <!-- 图片目录选择（可选） -->
-          <div class="mt-4 pt-4" style="border-top: 1px solid var(--apple-border)">
-            <div class="flex items-center gap-3 mb-2">
-              <span class="text-sm font-medium" style="color: var(--apple-text-secondary)">图片目录（可选）</span>
-              <button type="button" @click="$refs.faqDirInput.click()" class="btn-secondary text-sm">
-                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/>
-                </svg>
-                选择目录
-              </button>
-              <span class="text-xs" style="color: var(--apple-text-tertiary)">支持选择图片目录，自动打包上传</span>
-            </div>
-            <input type="file" x-ref="faqDirInput" webkitdirectory directory multiple class="hidden"
-                   @change="handleDirectorySelect($event, 'faq')">
-
-            <!-- 打包进度 -->
-            <div x-show="faqDirPacking" class="mt-2 p-3 rounded-lg" style="background: rgba(0, 122, 255, 0.06)">
-              <div class="flex items-center gap-2">
-                <span class="loader loader-sm"></span>
-                <span class="text-sm" style="color: var(--apple-blue)" x-text="faqDirPackingStatus"></span>
-              </div>
-            </div>
-
-            <!-- 已选文件显示 -->
-            <div x-show="faqImageFiles.length > 0" class="mt-2">
-              <div class="file-item">
-                <svg class="w-4 h-4 flex-shrink-0" style="color: var(--apple-blue)" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/>
-                </svg>
-                <span class="flex-1 truncate font-medium" style="color: var(--apple-blue)" x-text="'图片目录: ' + faqDirectoryFiles.length + ' 个文件'"></span>
-                <span class="text-xs" style="color: var(--apple-text-tertiary)" x-text="(faqImageFiles[0].size / 1024 / 1024).toFixed(1) + ' MB'"></span>
-                <button @click="faqImageFiles = []; faqDirectoryFiles = [];" style="color: var(--apple-red)" class="ml-2">
-                  <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
-                  </svg>
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <!-- 图片引用检测提示（创建任务后显示） -->
-          <div x-show="imageRefsDetected" class="wizard-info-banner mt-4">
-            <div class="flex items-start gap-2">
-              <svg class="w-5 h-5 mt-0.5 flex-shrink-0" style="color: var(--apple-orange)" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-2.5L13.732 4c-.77-.833-1.964-.833-2.732 0L4.082 16.5c-.77.833.192 2.5 1.732 2.5z"/>
-              </svg>
-              <div class="flex-1">
-                <p class="text-sm font-semibold" style="color: var(--apple-orange)">检测到文档引用了本地图片</p>
-                <p class="text-xs mt-1" style="color: var(--apple-text-secondary)">
-                  共 <span x-text="detectedImageRefs ? detectedImageRefs.allLocalRefs.length : 0"></span> 个引用，
-                  请在上方选择图片目录后重新创建任务，或忽略继续。
-                </p>
-                <div class="mt-2 flex gap-2">
-                  <button @click="skipImageWarning()" class="btn-primary text-sm">忽略并完成</button>
+              <div x-show="originalImageFiles.length > 0" class="mt-2">
+                <div class="file-item">
+                  <span class="flex-1 truncate font-medium" style="color: var(--accent)"
+                        x-text="'图片目录: ' + originalDirectoryFiles.length + ' 个文件'"></span>
+                  <span class="text-xs" style="color: var(--text-tertiary)"
+                        x-text="(originalImageFiles[0].size / 1024 / 1024).toFixed(1) + ' MB'"></span>
+                  <button @click="originalImageFiles = []; originalDirectoryFiles = [];" style="color: var(--danger)" class="ml-2">✕</button>
                 </div>
               </div>
             </div>
-          </div>
+          </section>
 
-          <div class="wizard-footer">
-            <button @click="prevStep()" class="btn-secondary">
-              <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"/>
-              </svg>
-              上一步
-            </button>
-            <div class="wizard-footer__right">
-              <button @click="addToBatch()"
-                      :disabled="loading || !originalFile || !faqFile"
-                      class="btn-primary">
-                <span x-show="loading" class="loader loader-sm loader-white"></span>
-                <svg x-show="!loading" class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/>
+          <!-- 右栏：FAQ 文档 -->
+          <section class="upload-column">
+            <header class="upload-column__header">
+              <span class="file-badge file-badge--faq">FAQ</span>
+              <div>
+                <h3 class="upload-column__title">② FAQ 文档</h3>
+                <p class="upload-column__subtitle">待验证文档（.md 格式）</p>
+              </div>
+            </header>
+
+            <div class="drop-zone"
+                 :class="{ 'dragover': dragover.faq, 'has-file': faqFile }"
+                 @drop="handleDrop($event, 'faq')"
+                 @dragover="handleDragOver($event, 'faq')"
+                 @dragleave="handleDragLeave('faq')"
+                 @click="$refs.faqInput.click()">
+              <input type="file" x-ref="faqInput" accept=".md" class="hidden"
+                     @change="handleFileSelect($event, 'faq')">
+              <div x-show="!faqFile">
+                <svg class="w-10 h-10 mx-auto mb-3" style="color: var(--gray-400)" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"/>
                 </svg>
-                <span x-text="loading ? uploadStatus || '正在添加...' : '添加到批量列表'"></span>
-              </button>
+                <p class="drop-text">拖拽文件到此处，或 <span style="color: var(--accent); font-weight: 500">点击选择</span></p>
+                <p class="drop-hint">仅支持 .md 文件</p>
+              </div>
+              <p x-show="faqFile" class="drop-text" style="color: var(--success)">已选择，可点击重新选择</p>
             </div>
-          </div>
+
+            <div x-show="faqFile" class="file-card">
+              <div class="file-card__head">
+                <span class="file-badge file-badge--faq">FAQ</span>
+                <button class="file-card__remove" @click="clearSelectedFile('faq')" title="移除文件">✕</button>
+              </div>
+              <p class="file-card__name" x-text="faqFile && faqFile.name"></p>
+              <p class="file-card__meta">
+                <span x-text="faqFile ? (faqFile.size / 1024).toFixed(1) + ' KB' : ''"></span>
+                <span x-text="faqSelectedAt ? '选择于 ' + formatTime(faqSelectedAt) : ''"></span>
+              </p>
+              <p x-show="faqLocalRefs.length > 0" class="file-card__hint">
+                检测到 <span x-text="faqLocalRefs.length"></span> 处本地图片引用，建议在下方添加图片目录
+              </p>
+            </div>
+
+            <div class="mt-4 pt-4" style="border-top: 1px solid var(--border)">
+              <div class="flex items-center gap-3 mb-2">
+                <span class="text-sm font-medium" style="color: var(--text-secondary)">图片目录（可选）</span>
+                <button type="button" @click="$refs.faqDirInput.click()" class="btn-secondary text-sm">选择目录</button>
+              </div>
+              <input type="file" x-ref="faqDirInput" webkitdirectory directory multiple class="hidden"
+                     @change="handleDirectorySelect($event, 'faq')">
+              <div x-show="faqDirPacking" class="mt-2 p-3 rounded-lg" style="background: var(--accent-soft)">
+                <div class="flex items-center gap-2">
+                  <span class="loader loader-sm"></span>
+                  <span class="text-sm" style="color: var(--accent)" x-text="faqDirPackingStatus"></span>
+                </div>
+              </div>
+              <div x-show="faqImageFiles.length > 0" class="mt-2">
+                <div class="file-item">
+                  <span class="flex-1 truncate font-medium" style="color: var(--accent)"
+                        x-text="'图片目录: ' + faqDirectoryFiles.length + ' 个文件'"></span>
+                  <span class="text-xs" style="color: var(--text-tertiary)"
+                        x-text="(faqImageFiles[0].size / 1024 / 1024).toFixed(1) + ' MB'"></span>
+                  <button @click="faqImageFiles = []; faqDirectoryFiles = [];" style="color: var(--danger)" class="ml-2">✕</button>
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <!-- 同名警示 -->
+        <div x-show="originalFile && faqFile && originalFile.name === faqFile.name" class="upload-warning">
+          ⚠ 两个文件名相同，请确认没有选错
+        </div>
+
+        <!-- 加入批次 -->
+        <div class="upload-actions">
+          <p x-show="!originalFile || !faqFile" class="text-xs" style="color: var(--text-tertiary)"
+             x-text="!originalFile && !faqFile ? '请先选择原始文档与 FAQ 文档' : (!originalFile ? '还缺原始文档' : '还缺 FAQ 文档')"></p>
+          <button @click="addToBatch()"
+                  :disabled="loading || !originalFile || !faqFile"
+                  class="btn-primary">
+            <span x-show="loading" class="loader loader-sm loader-white"></span>
+            <span x-text="loading ? (uploadStatus || '正在添加...') : '加入批次'"></span>
+          </button>
         </div>
 
       </div>

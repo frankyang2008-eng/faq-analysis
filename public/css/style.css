@@ -879,130 +879,6 @@ select.input-field {
    Upload Wizard — Modern Step-based UI
    ============================================ */
 
-/* --- Wizard Progress Bar --- */
-.wizard-progress {
-  display: flex;
-  align-items: flex-start;
-  justify-content: center;
-  padding: 24px 0 32px;
-  max-width: 580px;
-  margin: 0 auto;
-}
-
-.wizard-step {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 10px;
-  cursor: pointer;
-  position: relative;
-  z-index: 1;
-  flex-shrink: 0;
-}
-
-.wizard-step--disabled {
-  cursor: not-allowed;
-  opacity: 0.45;
-  pointer-events: none;
-}
-
-.wizard-step-circle {
-  width: 42px;
-  height: 42px;
-  border-radius: 50%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-weight: 700;
-  font-size: 15px;
-  background: var(--apple-gray-100);
-  border: 2px solid var(--apple-gray-300);
-  color: var(--apple-text-secondary);
-  transition: background-color 0.3s ease, border-color 0.3s ease, color 0.3s ease, box-shadow 0.3s ease, transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
-  will-change: transform;
-}
-
-/* Active — blue + pulse glow */
-.wizard-step.active .wizard-step-circle {
-  border-color: var(--apple-blue);
-  background: var(--apple-blue);
-  color: #FFFFFF;
-  transform: scale(1.12);
-  box-shadow: 0 0 0 5px rgba(0, 122, 255, 0.15), 0 4px 16px rgba(0, 122, 255, 0.3);
-  animation: wizard-pulse 2.5s ease-in-out infinite;
-}
-
-/* Completed — green */
-.wizard-step.completed .wizard-step-circle {
-  border-color: var(--apple-green);
-  background: var(--apple-green);
-  color: #FFFFFF;
-  transform: scale(1);
-  box-shadow: 0 2px 8px rgba(52, 199, 89, 0.25);
-  animation: none;
-}
-
-.wizard-step-label {
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--apple-text-tertiary);
-  white-space: nowrap;
-  transition: color 0.2s ease, font-weight 0.2s ease;
-  text-align: center;
-}
-
-.wizard-step.active .wizard-step-label {
-  color: var(--apple-blue);
-  font-weight: 700;
-}
-
-.wizard-step.completed .wizard-step-label {
-  color: var(--apple-green);
-  font-weight: 600;
-}
-
-/* Connector line between steps */
-.wizard-connector {
-  flex: 1;
-  height: 3px;
-  background: var(--apple-gray-200);
-  margin: 0 -2px;
-  position: relative;
-  overflow: hidden;
-  align-self: flex-start;
-  margin-top: 20px;
-  border-radius: 2px;
-  min-width: 40px;
-}
-
-.wizard-connector::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  background: var(--apple-green);
-  transform: scaleX(0);
-  transform-origin: left;
-  transition: transform 0.5s cubic-bezier(0.4, 0, 0.2, 1);
-  border-radius: 2px;
-  will-change: transform;
-}
-
-.wizard-connector.completed::after {
-  transform: scaleX(1);
-}
-
-/* Active connector — partial fill */
-.wizard-connector.active::after {
-  background: var(--apple-blue);
-  transform: scaleX(0.5);
-  animation: wizard-connector-pulse 2s ease-in-out infinite;
-}
-
-@keyframes wizard-connector-pulse {
-  0%, 100% { transform: scaleX(0.4); opacity: 0.7; }
-  50% { transform: scaleX(0.6); opacity: 1; }
-}
-
 /* --- Wizard Card --- */
 .wizard-card {
   background: #FFFFFF;
@@ -1085,88 +961,6 @@ select.input-field {
   gap: 10px;
 }
 
-/* Step transition animation */
-.wizard-step-enter {
-  animation: wizard-slide-in 0.35s cubic-bezier(0.4, 0, 0.2, 1);
-}
-
-@keyframes wizard-slide-in {
-  from {
-    opacity: 0;
-    transform: translateX(24px);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(0);
-  }
-}
-
-@keyframes wizard-pulse {
-  0%, 100% {
-    box-shadow: 0 0 0 5px rgba(0, 122, 255, 0.15), 0 4px 16px rgba(0, 122, 255, 0.3);
-  }
-  50% {
-    box-shadow: 0 0 0 10px rgba(0, 122, 255, 0.07), 0 4px 20px rgba(0, 122, 255, 0.18);
-  }
-}
-
-/* --- Enhanced Drop Zone (wizard scope) --- */
-.wizard-card .drop-zone {
-  padding: 48px 24px;
-  border-radius: var(--radius-lg);
-  background: linear-gradient(135deg, rgba(0, 122, 255, 0.02) 0%, rgba(52, 199, 89, 0.01) 100%);
-  border: 2px dashed var(--apple-gray-300);
-  transition: border-color 0.2s ease, background-color 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease;
-}
-
-.wizard-card .drop-zone:hover {
-  border-color: var(--apple-blue);
-  background: rgba(0, 122, 255, 0.03);
-  transform: translateY(-1px);
-  box-shadow: 0 4px 12px rgba(0, 122, 255, 0.08);
-}
-
-.wizard-card .drop-zone.dragover {
-  border-color: var(--apple-blue);
-  background: rgba(0, 122, 255, 0.05);
-  box-shadow: inset 0 0 0 2px rgba(0, 122, 255, 0.15), 0 4px 16px rgba(0, 122, 255, 0.1);
-  transform: scale(1.005);
-}
-
-.wizard-card .drop-zone.has-file {
-  border-color: var(--apple-green);
-  border-style: solid;
-  background: linear-gradient(135deg, rgba(52, 199, 89, 0.03) 0%, rgba(52, 199, 89, 0.01) 100%);
-  box-shadow: 0 2px 8px rgba(52, 199, 89, 0.1);
-}
-
-/* --- Wizard Info Banner (image refs detected) --- */
-.wizard-info-banner {
-  padding: 16px;
-  border-radius: var(--radius-lg);
-  background: linear-gradient(135deg, rgba(255, 149, 0, 0.05) 0%, rgba(255, 149, 0, 0.02) 100%);
-  border: 1px solid rgba(255, 149, 0, 0.18);
-  margin-bottom: 16px;
-}
-
-/* --- Wizard Validation States --- */
-.wizard-validation-success {
-  padding: 12px 16px;
-  border-radius: var(--radius-md);
-  background: linear-gradient(135deg, rgba(52, 199, 89, 0.05) 0%, rgba(52, 199, 89, 0.02) 100%);
-  border: 1px solid rgba(52, 199, 89, 0.2);
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.wizard-validation-error {
-  padding: 12px 16px;
-  border-radius: var(--radius-md);
-  background: linear-gradient(135deg, rgba(255, 59, 48, 0.05) 0%, rgba(255, 59, 48, 0.02) 100%);
-  border: 1px solid rgba(255, 59, 48, 0.18);
-}
-
 /* --- Wizard File List Enhancement --- */
 .wizard-card .file-item {
   background: linear-gradient(135deg, var(--apple-gray-100) 0%, rgba(242, 242, 247, 0.6) 100%);
@@ -1178,15 +972,6 @@ select.input-field {
 .wizard-card .file-item:hover {
   background: var(--apple-gray-200);
   transform: translateX(2px);
-}
-
-/* --- Wizard Action Bar (for image upload buttons) --- */
-.wizard-action-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
-  margin-top: 16px;
 }
 
 /* --- Fallback for no backdrop-filter support --- */
@@ -1545,21 +1330,6 @@ select.input-field {
   }
 
   /* Wizard responsive */
-  .wizard-progress {
-    padding: 16px 0 24px;
-  }
-  .wizard-step-label {
-    font-size: 10px;
-  }
-  .wizard-step-circle {
-    width: 34px;
-    height: 34px;
-    font-size: 13px;
-  }
-  .wizard-connector {
-    margin-top: 16px;
-    min-width: 24px;
-  }
   .wizard-card {
     padding: 20px 16px;
   }
@@ -1580,18 +1350,9 @@ select.input-field {
   .wizard-footer .btn-secondary {
     width: 100%;
   }
-  .wizard-card .drop-zone {
-    padding: 32px 16px;
-  }
 }
 
 @media (max-width: 480px) {
-  .wizard-step-label {
-    display: none;
-  }
-  .wizard-connector {
-    min-width: 16px;
-  }
   .wizard-card__header {
     gap: 12px;
   }
@@ -2242,4 +2003,124 @@ select.input-field {
 
 .modal-btn--danger {
   background: var(--danger) !important;
+}
+
+/* --- Upload Dual Columns --- */
+.upload-columns {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 20px;
+}
+
+@media (max-width: 900px) {
+  .upload-columns { grid-template-columns: 1fr; }
+}
+
+.upload-column {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xl);
+  padding: 20px;
+  box-shadow: var(--shadow-sm);
+}
+
+.upload-column__header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.upload-column__title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.upload-column__subtitle {
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+
+.file-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 32px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #fff;
+  flex-shrink: 0;
+}
+
+.file-badge--original { background: var(--accent); }
+.file-badge--faq      { background: var(--brand); }
+
+.file-card {
+  margin-top: 12px;
+  padding: 12px 14px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+}
+
+.file-card__head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 6px;
+}
+
+.file-card__remove {
+  border: none;
+  background: transparent;
+  color: var(--danger);
+  cursor: pointer;
+  font-size: 13px;
+  padding: 2px 6px;
+}
+
+/* 核心确认体验：完整文件名换行展示，禁止截断 */
+.file-card__name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  word-break: break-all;
+  white-space: normal;
+  line-height: 1.5;
+}
+
+.file-card__meta {
+  display: flex;
+  gap: 12px;
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+
+.file-card__hint {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--warning);
+}
+
+.upload-warning {
+  margin-top: 16px;
+  padding: 10px 16px;
+  border-radius: var(--radius-lg);
+  background: var(--warning-soft);
+  border: 1px solid var(--warning);
+  color: var(--warning);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.upload-actions {
+  margin-top: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
 }
