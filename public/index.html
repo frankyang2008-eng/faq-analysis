@@ -4,6 +4,24 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>FAQ文档对比分析平台</title>
+    <script>
+      (function () {
+        var KEY = 'faq-theme';
+        var mq = window.matchMedia('(prefers-color-scheme: dark)');
+        function apply() {
+          var pref = localStorage.getItem(KEY) || 'auto';
+          var resolved = pref === 'auto' ? (mq.matches ? 'dark' : 'light') : pref;
+          document.documentElement.setAttribute('data-theme', pref);
+          document.documentElement.setAttribute('data-resolved-theme', resolved);
+        }
+        apply();
+        if (mq.addEventListener) mq.addEventListener('change', apply);
+        window.__applyTheme = function (next) {
+          localStorage.setItem(KEY, next);
+          apply();
+        };
+      })();
+    </script>
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
     <script defer src="https://unpkg.com/alpinejs@3.x.x/dist/cdn.min.js"></script>
@@ -38,7 +56,7 @@
                  placeholder="请输入 API Key"
                  class="input-field">
         </div>
-        <div x-show="authError" class="text-sm text-left" style="color: var(--apple-red)" x-text="authError"></div>
+        <div x-show="authError" class="text-sm text-left" style="color: var(--danger)" x-text="authError"></div>
         <button @click="verifyApiKey()"
                 :disabled="authLoading || !apiKey"
                 class="btn-primary w-full">
@@ -58,7 +76,7 @@
     <aside class="sidebar">
       <div class="sidebar-logo">FAQ 分析平台</div>
       <nav class="sidebar-nav">
-        <a class="nav-item" :class="{'active': currentView==='upload'}" @click="currentView='upload'">
+        <a class="nav-item" :class="{'active': currentView==='upload'}" @click="switchView('upload')">
           <span class="nav-icon">
             <svg width="20" height="20" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"/>
@@ -86,7 +104,12 @@
         </a>
       </nav>
       <div style="margin-top: auto; padding-top: 20px;">
-        <a class="nav-item" @click="logout()" style="color: var(--apple-red);">
+        <div class="theme-switcher" role="group" aria-label="主题切换">
+          <button :class="{'active': theme === 'auto'}" @click="setTheme('auto')">自动</button>
+          <button :class="{'active': theme === 'light'}" @click="setTheme('light')">浅色</button>
+          <button :class="{'active': theme === 'dark'}" @click="setTheme('dark')">深色</button>
+        </div>
+        <a class="nav-item" @click="logout()" style="color: var(--danger);">
           <span class="nav-icon">
             <svg width="20" height="20" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"/>
@@ -101,255 +124,167 @@
     <main class="main-content">
 
       <!-- ==================== 上传管理 ==================== -->
-      <div x-show="currentView === 'upload'" class="fade-in upload-wizard">
+      <div x-show="currentView === 'upload'" class="fade-in">
         <div class="page-header">
           <h1 class="page-title">上传管理</h1>
-          <p class="page-subtitle">上传文档并创建分析任务</p>
+          <p class="page-subtitle">选择原始文档与 FAQ 文档，比对确认后加入批次</p>
         </div>
 
-        <!-- 向导进度条 -->
-        <div class="wizard-progress">
-          <template x-for="step in stepConfig" :key="step.num">
-            <div style="display: contents;">
-              <!-- 步骤节点 -->
-              <div class="wizard-step"
-                   :class="{
-                     'active': currentStep === step.num,
-                     'completed': getStepStatus(step.num) === 'completed',
-                     'wizard-step--disabled': !canGoToStep(step.num)
-                   }"
-                   @click="goToStep(step.num)">
-                <div class="wizard-step-circle">
-                  <template x-if="getStepStatus(step.num) === 'completed'">
-                    <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M5 13l4 4L19 7"/>
-                    </svg>
-                  </template>
-                  <template x-if="getStepStatus(step.num) !== 'completed'">
-                    <span x-text="step.num"></span>
-                  </template>
+        <div class="upload-columns">
+          <!-- 左栏：原始文档 -->
+          <section class="upload-column">
+            <header class="upload-column__header">
+              <span class="file-badge file-badge--original">原</span>
+              <div>
+                <h3 class="upload-column__title">① 原始文档</h3>
+                <p class="upload-column__subtitle">唯一权威源（.md 格式）</p>
+              </div>
+            </header>
+
+            <div class="drop-zone"
+                 :class="{ 'dragover': dragover.original, 'has-file': originalFile }"
+                 @drop="handleDrop($event, 'original')"
+                 @dragover="handleDragOver($event, 'original')"
+                 @dragleave="handleDragLeave('original')"
+                 @click="$refs.originalInput.click()">
+              <input type="file" x-ref="originalInput" accept=".md" class="hidden"
+                     @change="handleFileSelect($event, 'original')">
+              <div x-show="!originalFile">
+                <svg class="w-10 h-10 mx-auto mb-3" style="color: var(--gray-400)" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"/>
+                </svg>
+                <p class="drop-text">拖拽文件到此处，或 <span style="color: var(--accent); font-weight: 500">点击选择</span></p>
+                <p class="drop-hint">仅支持 .md 文件</p>
+              </div>
+              <p x-show="originalFile" class="drop-text" style="color: var(--success)">已选择，可点击重新选择</p>
+            </div>
+
+            <!-- 文件卡片：完整文件名换行展示，供比对确认 -->
+            <div x-show="originalFile" class="file-card">
+              <div class="file-card__head">
+                <span class="file-badge file-badge--original">原</span>
+                <button class="file-card__remove" @click="clearSelectedFile('original')" title="移除文件">✕</button>
+              </div>
+              <p class="file-card__name" x-text="originalFile && originalFile.name"></p>
+              <p class="file-card__meta">
+                <span x-text="originalFile ? (originalFile.size / 1024).toFixed(1) + ' KB' : ''"></span>
+                <span x-text="originalSelectedAt ? '选择于 ' + formatTime(originalSelectedAt) : ''"></span>
+              </p>
+              <p x-show="originalLocalRefs.length > 0" class="file-card__hint">
+                检测到 <span x-text="originalLocalRefs.length"></span> 处本地图片引用，建议在下方添加图片目录
+              </p>
+            </div>
+
+            <!-- 图片目录（可选） -->
+            <div class="mt-4 pt-4" style="border-top: 1px solid var(--border)">
+              <div class="flex items-center gap-3 mb-2">
+                <span class="text-sm font-medium" style="color: var(--text-secondary)">图片目录（可选）</span>
+                <button type="button" @click="$refs.originalDirInput.click()" class="btn-secondary text-sm">选择目录</button>
+              </div>
+              <input type="file" x-ref="originalDirInput" webkitdirectory directory multiple class="hidden"
+                     @change="handleDirectorySelect($event, 'original')">
+              <div x-show="originalDirPacking" class="mt-2 p-3 rounded-lg" style="background: var(--accent-soft)">
+                <div class="flex items-center gap-2">
+                  <span class="loader loader-sm"></span>
+                  <span class="text-sm" style="color: var(--accent)" x-text="originalDirPackingStatus"></span>
                 </div>
-                <span class="wizard-step-label" x-text="step.title"></span>
               </div>
-              <!-- 连接线（最后一个步骤后不显示） -->
-              <div x-show="step.num < totalSteps"
-                   class="wizard-connector"
-                   :class="{
-                     'completed': getStepStatus(step.num) === 'completed',
-                     'active': currentStep === step.num && getStepStatus(step.num) !== 'completed'
-                   }">
-              </div>
-            </div>
-          </template>
-        </div>
-
-        <!-- ====== Step 1: 上传原始文档 ====== -->
-        <div x-show="currentStep === 1" class="wizard-card wizard-step-enter" :key="'step1-' + currentStep">
-          <div class="wizard-card__header">
-            <div class="wizard-card__badge">1</div>
-            <div>
-              <h3 class="wizard-card__title">上传原始文档</h3>
-              <p class="wizard-card__subtitle">技术参考文档（.md 格式）</p>
-            </div>
-          </div>
-
-          <div class="drop-zone"
-               :class="{ 'dragover': dragover.original, 'has-file': originalFile }"
-               @drop="handleDrop($event, 'original')"
-               @dragover="handleDragOver($event, 'original')"
-               @dragleave="handleDragLeave('original')"
-               @click="$refs.originalInput.click()">
-            <input type="file" x-ref="originalInput" accept=".md" class="hidden"
-                   @change="handleFileSelect($event, 'original')">
-            <template x-if="!originalFile">
-              <div>
-                <svg class="w-10 h-10 mx-auto mb-3" style="color: var(--apple-gray-400)" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"/>
-                </svg>
-                <p class="drop-text">拖拽文件到此处，或 <span style="color: var(--apple-blue); font-weight: 500">点击选择</span></p>
-                <p class="drop-hint">仅支持 .md 文件</p>
-              </div>
-            </template>
-            <template x-if="originalFile">
-              <div class="flex items-center justify-center gap-2">
-                <svg class="w-5 h-5" style="color: var(--apple-green)" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/>
-                </svg>
-                <span class="font-medium" x-text="originalFile.name"></span>
-                <span class="text-xs" style="color: var(--apple-text-tertiary)" x-text="'(' + (originalFile.size / 1024).toFixed(1) + ' KB)'"></span>
-              </div>
-            </template>
-          </div>
-
-          <!-- 图片目录选择（可选） -->
-          <div class="mt-4 pt-4" style="border-top: 1px solid var(--apple-border)">
-            <div class="flex items-center gap-3 mb-2">
-              <span class="text-sm font-medium" style="color: var(--apple-text-secondary)">图片目录（可选）</span>
-              <button type="button" @click="$refs.originalDirInput.click()" class="btn-secondary text-sm">
-                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/>
-                </svg>
-                选择目录
-              </button>
-              <span class="text-xs" style="color: var(--apple-text-tertiary)">支持选择图片目录，自动打包上传</span>
-            </div>
-            <input type="file" x-ref="originalDirInput" webkitdirectory directory multiple class="hidden"
-                   @change="handleDirectorySelect($event, 'original')">
-
-            <!-- 打包进度 -->
-            <div x-show="originalDirPacking" class="mt-2 p-3 rounded-lg" style="background: rgba(0, 122, 255, 0.06)">
-              <div class="flex items-center gap-2">
-                <span class="loader loader-sm"></span>
-                <span class="text-sm" style="color: var(--apple-blue)" x-text="originalDirPackingStatus"></span>
-              </div>
-            </div>
-
-            <!-- 已选文件显示 -->
-            <div x-show="originalImageFiles.length > 0" class="mt-2">
-              <div class="file-item">
-                <svg class="w-4 h-4 flex-shrink-0" style="color: var(--apple-blue)" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/>
-                </svg>
-                <span class="flex-1 truncate font-medium" style="color: var(--apple-blue)" x-text="'图片目录: ' + originalDirectoryFiles.length + ' 个文件'"></span>
-                <span class="text-xs" style="color: var(--apple-text-tertiary)" x-text="(originalImageFiles[0].size / 1024 / 1024).toFixed(1) + ' MB'"></span>
-                <button @click="originalImageFiles = []; originalDirectoryFiles = [];" style="color: var(--apple-red)" class="ml-2">
-                  <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
-                  </svg>
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <div class="wizard-footer">
-            <div></div>
-            <div class="wizard-footer__right">
-              <button @click="nextStep()" :disabled="!originalFile" class="btn-primary">
-                下一步
-                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/>
-                </svg>
-              </button>
-            </div>
-          </div>
-        </div>
-
-        <!-- ====== Step 2: 上传FAQ文档 ====== -->
-        <div x-show="currentStep === 2" class="wizard-card wizard-step-enter" :key="'step2-' + currentStep">
-          <div class="wizard-card__header">
-            <div class="wizard-card__badge">2</div>
-            <div>
-              <h3 class="wizard-card__title">上传FAQ文档</h3>
-              <p class="wizard-card__subtitle">待分析的FAQ文档（.md 格式）</p>
-            </div>
-          </div>
-
-          <div class="drop-zone"
-               :class="{ 'dragover': dragover.faq, 'has-file': faqFile }"
-               @drop="handleDrop($event, 'faq')"
-               @dragover="handleDragOver($event, 'faq')"
-               @dragleave="handleDragLeave('faq')"
-               @click="$refs.faqInput.click()">
-            <input type="file" x-ref="faqInput" accept=".md" class="hidden"
-                   @change="handleFileSelect($event, 'faq')">
-            <template x-if="!faqFile">
-              <div>
-                <svg class="w-10 h-10 mx-auto mb-3" style="color: var(--apple-gray-400)" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"/>
-                </svg>
-                <p class="drop-text">拖拽文件到此处，或 <span style="color: var(--apple-blue); font-weight: 500">点击选择</span></p>
-                <p class="drop-hint">仅支持 .md 文件</p>
-              </div>
-            </template>
-            <template x-if="faqFile">
-              <div class="flex items-center justify-center gap-2">
-                <svg class="w-5 h-5" style="color: var(--apple-green)" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/>
-                </svg>
-                <span class="font-medium" x-text="faqFile.name"></span>
-                <span class="text-xs" style="color: var(--apple-text-tertiary)" x-text="'(' + (faqFile.size / 1024).toFixed(1) + ' KB)'"></span>
-              </div>
-            </template>
-          </div>
-
-          <!-- 图片目录选择（可选） -->
-          <div class="mt-4 pt-4" style="border-top: 1px solid var(--apple-border)">
-            <div class="flex items-center gap-3 mb-2">
-              <span class="text-sm font-medium" style="color: var(--apple-text-secondary)">图片目录（可选）</span>
-              <button type="button" @click="$refs.faqDirInput.click()" class="btn-secondary text-sm">
-                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/>
-                </svg>
-                选择目录
-              </button>
-              <span class="text-xs" style="color: var(--apple-text-tertiary)">支持选择图片目录，自动打包上传</span>
-            </div>
-            <input type="file" x-ref="faqDirInput" webkitdirectory directory multiple class="hidden"
-                   @change="handleDirectorySelect($event, 'faq')">
-
-            <!-- 打包进度 -->
-            <div x-show="faqDirPacking" class="mt-2 p-3 rounded-lg" style="background: rgba(0, 122, 255, 0.06)">
-              <div class="flex items-center gap-2">
-                <span class="loader loader-sm"></span>
-                <span class="text-sm" style="color: var(--apple-blue)" x-text="faqDirPackingStatus"></span>
-              </div>
-            </div>
-
-            <!-- 已选文件显示 -->
-            <div x-show="faqImageFiles.length > 0" class="mt-2">
-              <div class="file-item">
-                <svg class="w-4 h-4 flex-shrink-0" style="color: var(--apple-blue)" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/>
-                </svg>
-                <span class="flex-1 truncate font-medium" style="color: var(--apple-blue)" x-text="'图片目录: ' + faqDirectoryFiles.length + ' 个文件'"></span>
-                <span class="text-xs" style="color: var(--apple-text-tertiary)" x-text="(faqImageFiles[0].size / 1024 / 1024).toFixed(1) + ' MB'"></span>
-                <button @click="faqImageFiles = []; faqDirectoryFiles = [];" style="color: var(--apple-red)" class="ml-2">
-                  <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
-                  </svg>
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <!-- 图片引用检测提示（创建任务后显示） -->
-          <div x-show="imageRefsDetected" class="wizard-info-banner mt-4">
-            <div class="flex items-start gap-2">
-              <svg class="w-5 h-5 mt-0.5 flex-shrink-0" style="color: var(--apple-orange)" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-2.5L13.732 4c-.77-.833-1.964-.833-2.732 0L4.082 16.5c-.77.833.192 2.5 1.732 2.5z"/>
-              </svg>
-              <div class="flex-1">
-                <p class="text-sm font-semibold" style="color: var(--apple-orange)">检测到文档引用了本地图片</p>
-                <p class="text-xs mt-1" style="color: var(--apple-text-secondary)">
-                  共 <span x-text="detectedImageRefs ? detectedImageRefs.allLocalRefs.length : 0"></span> 个引用，
-                  请在上方选择图片目录后重新创建任务，或忽略继续。
-                </p>
-                <div class="mt-2 flex gap-2">
-                  <button @click="skipImageWarning()" class="btn-primary text-sm">忽略并完成</button>
+              <div x-show="originalImageFiles.length > 0" class="mt-2">
+                <div class="file-item">
+                  <span class="flex-1 truncate font-medium" style="color: var(--accent)"
+                        x-text="'图片目录: ' + originalDirectoryFiles.length + ' 个文件'"></span>
+                  <span class="text-xs" style="color: var(--text-tertiary)"
+                        x-text="(originalImageFiles[0].size / 1024 / 1024).toFixed(1) + ' MB'"></span>
+                  <button @click="originalImageFiles = []; originalDirectoryFiles = [];" style="color: var(--danger)" class="ml-2">✕</button>
                 </div>
               </div>
             </div>
-          </div>
+          </section>
 
-          <div class="wizard-footer">
-            <button @click="prevStep()" class="btn-secondary">
-              <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"/>
-              </svg>
-              上一步
-            </button>
-            <div class="wizard-footer__right">
-              <button @click="addToBatch()"
-                      :disabled="loading || !originalFile || !faqFile"
-                      class="btn-primary">
-                <span x-show="loading" class="loader loader-sm loader-white"></span>
-                <svg x-show="!loading" class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/>
+          <!-- 右栏：FAQ 文档 -->
+          <section class="upload-column">
+            <header class="upload-column__header">
+              <span class="file-badge file-badge--faq">FAQ</span>
+              <div>
+                <h3 class="upload-column__title">② FAQ 文档</h3>
+                <p class="upload-column__subtitle">待验证文档（.md 格式）</p>
+              </div>
+            </header>
+
+            <div class="drop-zone"
+                 :class="{ 'dragover': dragover.faq, 'has-file': faqFile }"
+                 @drop="handleDrop($event, 'faq')"
+                 @dragover="handleDragOver($event, 'faq')"
+                 @dragleave="handleDragLeave('faq')"
+                 @click="$refs.faqInput.click()">
+              <input type="file" x-ref="faqInput" accept=".md" class="hidden"
+                     @change="handleFileSelect($event, 'faq')">
+              <div x-show="!faqFile">
+                <svg class="w-10 h-10 mx-auto mb-3" style="color: var(--gray-400)" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"/>
                 </svg>
-                <span x-text="loading ? uploadStatus || '正在添加...' : '添加到批量列表'"></span>
-              </button>
+                <p class="drop-text">拖拽文件到此处，或 <span style="color: var(--accent); font-weight: 500">点击选择</span></p>
+                <p class="drop-hint">仅支持 .md 文件</p>
+              </div>
+              <p x-show="faqFile" class="drop-text" style="color: var(--success)">已选择，可点击重新选择</p>
             </div>
-          </div>
+
+            <div x-show="faqFile" class="file-card">
+              <div class="file-card__head">
+                <span class="file-badge file-badge--faq">FAQ</span>
+                <button class="file-card__remove" @click="clearSelectedFile('faq')" title="移除文件">✕</button>
+              </div>
+              <p class="file-card__name" x-text="faqFile && faqFile.name"></p>
+              <p class="file-card__meta">
+                <span x-text="faqFile ? (faqFile.size / 1024).toFixed(1) + ' KB' : ''"></span>
+                <span x-text="faqSelectedAt ? '选择于 ' + formatTime(faqSelectedAt) : ''"></span>
+              </p>
+              <p x-show="faqLocalRefs.length > 0" class="file-card__hint">
+                检测到 <span x-text="faqLocalRefs.length"></span> 处本地图片引用，建议在下方添加图片目录
+              </p>
+            </div>
+
+            <div class="mt-4 pt-4" style="border-top: 1px solid var(--border)">
+              <div class="flex items-center gap-3 mb-2">
+                <span class="text-sm font-medium" style="color: var(--text-secondary)">图片目录（可选）</span>
+                <button type="button" @click="$refs.faqDirInput.click()" class="btn-secondary text-sm">选择目录</button>
+              </div>
+              <input type="file" x-ref="faqDirInput" webkitdirectory directory multiple class="hidden"
+                     @change="handleDirectorySelect($event, 'faq')">
+              <div x-show="faqDirPacking" class="mt-2 p-3 rounded-lg" style="background: var(--accent-soft)">
+                <div class="flex items-center gap-2">
+                  <span class="loader loader-sm"></span>
+                  <span class="text-sm" style="color: var(--accent)" x-text="faqDirPackingStatus"></span>
+                </div>
+              </div>
+              <div x-show="faqImageFiles.length > 0" class="mt-2">
+                <div class="file-item">
+                  <span class="flex-1 truncate font-medium" style="color: var(--accent)"
+                        x-text="'图片目录: ' + faqDirectoryFiles.length + ' 个文件'"></span>
+                  <span class="text-xs" style="color: var(--text-tertiary)"
+                        x-text="(faqImageFiles[0].size / 1024 / 1024).toFixed(1) + ' MB'"></span>
+                  <button @click="faqImageFiles = []; faqDirectoryFiles = [];" style="color: var(--danger)" class="ml-2">✕</button>
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <!-- 同名警示 -->
+        <div x-show="originalFile && faqFile && originalFile.name === faqFile.name" class="upload-warning">
+          ⚠ 两个文件名相同，请确认没有选错
+        </div>
+
+        <!-- 加入批次 -->
+        <div class="upload-actions">
+          <p x-show="!originalFile || !faqFile" class="text-xs" style="color: var(--text-tertiary)"
+             x-text="!originalFile && !faqFile ? '请先选择原始文档与 FAQ 文档' : (!originalFile ? '还缺原始文档' : '还缺 FAQ 文档')"></p>
+          <button @click="addToBatch()"
+                  :disabled="loading || !originalFile || !faqFile"
+                  class="btn-primary">
+            <span x-show="loading" class="loader loader-sm loader-white"></span>
+            <span x-text="loading ? (uploadStatus || '正在添加...') : '加入批次'"></span>
+          </button>
         </div>
 
       </div>
@@ -367,29 +302,29 @@
 
           <div class="space-y-3 mt-4">
             <template x-for="(task, index) in batchTasks" :key="task.id">
-              <div class="file-item" style="padding: 12px 16px;">
+              <div class="batch-item">
+                <span class="batch-item__index" x-text="'#' + (index + 1)"></span>
                 <div class="flex-1 min-w-0">
-                  <div class="flex items-center gap-2">
-                    <span class="font-medium" style="color: var(--apple-text-primary)" x-text="'#' + (index + 1)"></span>
-                    <span class="text-sm truncate" x-text="task.originalFile.name"></span>
-                    <span class="text-xs" style="color: var(--apple-text-tertiary)">+</span>
-                    <span class="text-sm truncate" x-text="task.faqFile.name"></span>
+                  <div class="batch-item__pair">
+                    <span class="file-badge file-badge--original">原</span>
+                    <span class="batch-item__name" x-text="task.originalFile.name"></span>
+                    <span class="batch-item__arrow">⇄</span>
+                    <span class="file-badge file-badge--faq">FAQ</span>
+                    <span class="batch-item__name" x-text="task.faqFile.name"></span>
                   </div>
-                  <div class="flex items-center gap-3 mt-1">
-                    <span class="text-xs" style="color: var(--apple-text-tertiary)"
+                  <div class="flex items-center gap-3 mt-1 flex-wrap">
+                    <span class="text-xs" style="color: var(--text-tertiary)"
                           x-text="(task.originalFile.size / 1024).toFixed(0) + 'KB + ' + (task.faqFile.size / 1024).toFixed(0) + 'KB'"></span>
                     <span x-show="task.originalImageFiles.length > 0 || task.faqImageFiles.length > 0"
-                          class="text-xs" style="color: var(--apple-blue)">
-                      📁 <span x-text="(task.originalImageFiles.length + task.faqImageFiles.length) + '张图片'"></span>
-                    </span>
+                          class="text-xs" style="color: var(--accent)"
+                          x-text="'📁 ' + (task.originalImageFiles.length + task.faqImageFiles.length) + ' 张图片'"></span>
                     <span x-show="task.imageRefs.hasLocalRefs && task.originalImageFiles.length === 0 && task.faqImageFiles.length === 0"
-                          class="text-xs" style="color: var(--apple-orange)">
-                      ⚠️ <span x-text="'检测到' + task.imageRefs.count + '个图片引用未上传'"></span>
-                    </span>
-                    <span class="text-xs" style="color: var(--apple-green)">✅ 就绪</span>
+                          class="text-xs" style="color: var(--warning-text)"
+                          x-text="'⚠ 检测到 ' + task.imageRefs.count + ' 个图片引用未上传'"></span>
+                    <span x-show="task.status === 'pending'" class="text-xs" style="color: var(--success)">✓ 就绪</span>
                   </div>
                 </div>
-                <button @click="removeFromBatch(index)" style="color: var(--apple-red)" class="ml-2 flex-shrink-0">
+                <button @click="removeFromBatch(index)" style="color: var(--danger)" class="ml-2 flex-shrink-0" title="移除">
                   <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
                   </svg>
@@ -414,7 +349,7 @@
           <div class="wizard-footer mt-4">
             <div></div>
             <div class="wizard-footer__right">
-              <button @click="currentView='upload'" class="btn-secondary">
+              <button @click="focusUploadColumns()" class="btn-secondary">
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/>
                 </svg>
@@ -458,13 +393,13 @@
             <template x-for="(task, index) in batchTasks" :key="task.id">
               <div class="file-item" style="padding: 8px 16px;">
                 <span class="text-sm font-medium" style="color: var(--apple-text-primary)" x-text="'#' + (index + 1)"></span>
-                <span class="text-sm truncate flex-1" x-text="task.originalFile.name"></span>
+                <span class="batch-item__name flex-1" x-text="task.originalFile.name"></span>
                 <span class="text-xs flex-shrink-0"
                       :style="task.status === 'triggered' ? 'color: var(--apple-green)' :
                               task.status === 'uploaded' ? 'color: var(--apple-blue)' :
                               task.status === 'uploading' ? 'color: var(--apple-blue)' :
                               task.status === 'queue_full' ? 'color: var(--apple-orange)' :
-                              task.status === 'failed' ? 'color: var(--apple-red)' : 'color: var(--apple-text-tertiary)'"
+                              task.status === 'failed' ? 'color: var(--danger)' : 'color: var(--apple-text-tertiary)'"
                       x-text="task.status === 'triggered' ? '✅ 已触发' :
                               task.status === 'uploaded' ? '✅ 已上传' :
                               task.status === 'uploading' ? '🔄 ' + (task.uploadProgress || '上传中...') :
@@ -478,7 +413,7 @@
 
           <div class="wizard-footer mt-4" x-show="batchPhase === 'uploading'">
             <div></div>
-            <button @click="cancelBatch()" class="btn-secondary" style="color: var(--apple-red)">
+            <button @click="cancelBatch()" class="btn-secondary" style="color: var(--danger)">
               取消（保留已完成）
             </button>
           </div>
@@ -521,12 +456,12 @@
               <template x-for="task in tasks" :key="task.id">
                 <div class="task-list-item" :class="{'active': selectedTaskId === task.id}" @click="selectTask(task.id)">
                   <div class="flex items-center gap-2">
-                    <span class="status-dot" :class="'status-dot-' + task.status"></span>
+                    <span class="status-dot" :class="'status-dot-' + displayStatus(task)"></span>
                     <span class="text-sm font-medium truncate" style="color: var(--apple-text-primary)" x-text="task.faqDoc || task.id"></span>
                   </div>
                   <div class="flex items-center justify-between mt-1">
                     <span class="text-xs" style="color: var(--apple-text-tertiary)" x-text="formatDate(task.createdAt)"></span>
-                    <span class="text-xs px-1.5 py-0.5 rounded" :class="statusClass(task.status)" x-text="statusText(task.status, task.queuePosition)" style="font-size: 10px;"></span>
+                    <span class="text-xs px-1.5 py-0.5 rounded" :class="displayBadgeClass(task)" x-text="displayStatusText(task)" style="font-size: 10px;"></span>
                   </div>
                 </div>
               </template>
@@ -549,12 +484,19 @@
                 <div class="flex items-center justify-between mb-3">
                   <div class="flex items-center gap-3">
                     <span class="text-sm font-medium" style="color: var(--apple-text-primary)" x-text="currentTask && (currentTask.faqDoc || currentTask.id)"></span>
-                    <span class="badge" :class="statusClass(currentTask && currentTask.status)" x-text="statusText(currentTask && currentTask.status, currentTask && currentTask.queuePosition)"></span>
+                    <span class="badge" :class="displayBadgeClass(currentTask)" x-text="displayStatusText(currentTask)"></span>
                   </div>
                   <div class="flex items-center gap-2">
+                    <select x-show="currentTask && (currentTask.status === 'pending' || currentTask.status === 'failed' || currentTask.status === 'aborted' || displayStatus(currentTask) === 'needs_attention')"
+                            x-model="selectedAgent" class="detail-agent-select" title="选择分析 Agent">
+                      <option value="" disabled>选择 Agent</option>
+                      <template x-for="agent in agents" :key="agent.id">
+                        <option :value="agent.id" x-text="agent.name"></option>
+                      </template>
+                    </select>
                     <button x-show="currentTask && currentTask.status === 'pending'" @click="triggerAnalysis(currentTask.id)" class="btn-primary text-xs px-3 py-1.5">开始分析</button>
-                    <button x-show="currentTask && currentTask.status === 'failed'" @click="triggerAnalysis(currentTask.id)" class="btn-danger text-xs px-3 py-1.5">重试</button>
-                    <button x-show="currentTask && currentTask.status !== 'analyzing' && currentTask.status !== 'queued'" @click="deleteTask(currentTask.id)" class="p-1.5 rounded-lg transition" style="color: var(--apple-red)" title="删除">
+                    <button x-show="currentTask && (currentTask.status === 'failed' || currentTask.status === 'aborted')" @click="triggerAnalysis(currentTask.id)" class="btn-danger text-xs px-3 py-1.5">重试</button>
+                    <button x-show="currentTask && currentTask.status !== 'analyzing' && currentTask.status !== 'queued'" @click="deleteTask(currentTask.id)" class="p-1.5 rounded-lg transition" style="color: var(--danger)" title="删除">
                       <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/>
                       </svg>
@@ -573,7 +515,7 @@
               <div class="detail-tabs">
                 <button class="detail-tab" :class="{'active': detailTab === 'result'}" @click="switchToResultTab()">分析结果</button>
                 <button class="detail-tab live-session-tab" :class="{'active': detailTab === 'session'}" @click="switchToSessionTab()">
-                  <span class="live-dot"></span>
+                  <span class="live-dot" :class="'live-dot--' + (sseStatus || 'disconnected')"></span>
                   <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z"/>
                   </svg>
@@ -586,80 +528,85 @@
                 <!-- ========= 分析结果 Tab ========= -->
                 <div x-show="detailTab === 'result'">
                   <!-- 队列等待指示器 -->
-                  <div x-show="currentTask && currentTask.status === 'queued'" class="analyzing-indicator">
+                  <div x-show="currentTask && displayStatus(currentTask) === 'queued'" class="analyzing-indicator">
                     <div class="pulse-container">
-                      <div class="pulse-ring" style="border-color: #5856D6;"></div>
-                      <div class="pulse-ring delay-1" style="border-color: #5856D6;"></div>
-                      <div class="pulse-core" style="background: #5856D6;"></div>
+                      <div class="pulse-ring" style="border-color: var(--accent);"></div>
+                      <div class="pulse-ring delay-1" style="border-color: var(--accent);"></div>
+                      <div class="pulse-core" style="background: var(--accent);"></div>
                     </div>
-                    <p class="text-sm font-medium mt-4" style="color: var(--apple-text-secondary)">任务正在排队等待...</p>
-                    <p class="text-xs mt-1" style="color: var(--apple-text-tertiary)"
-                       x-text="(currentTask && typeof currentTask.queuePosition === 'number') ? '当前排在第 ' + (currentTask.queuePosition + 1) + ' 位，前方任务完成后将自动开始' : '等待 Agent 空闲后将自动开始分析'"></p>
+                    <p class="text-sm font-medium mt-4" style="color: var(--text-secondary)">任务正在排队等待...</p>
+                    <p class="text-xs mt-1" style="color: var(--text-tertiary)"
+                       x-text="(() => { const pos = window.TaskDisplay.resolveQueuePosition(currentTask, tasks); return typeof pos === 'number' ? '当前排在第 ' + (pos + 1) + ' 位，前方任务完成后将自动开始' : '等待 Agent 空闲后将自动开始分析'; })()"></p>
                   </div>
 
-                  <!-- 运行中指示器 -->
-                  <div x-show="currentTask && currentTask.status === 'analyzing'" class="analyzing-indicator">
+                  <!-- 运行中指示器（无异常） -->
+                  <div x-show="currentTask && displayStatus(currentTask) === 'analyzing'" class="analyzing-indicator">
                     <div class="pulse-container">
                       <div class="pulse-ring"></div>
                       <div class="pulse-ring delay-1"></div>
                       <div class="pulse-core"></div>
                     </div>
-                    <p class="text-sm font-medium mt-4" style="color: var(--apple-text-secondary)">正在分析中...</p>
-                    <p class="text-xs mt-1" style="color: var(--apple-text-tertiary)">请耐心等待，分析完成后将自动显示结果</p>
+                    <p class="text-sm font-medium mt-4" style="color: var(--text-secondary)">
+                      正在分析中...
+                      <span x-show="currentTask && currentTask.triggeredAt"
+                            x-text="currentTask ? ('已运行 ' + window.TaskDisplay.formatElapsed(currentTask.triggeredAt, nowTick)) : ''"></span>
+                    </p>
+                    <p class="text-xs mt-1" style="color: var(--text-tertiary)">请耐心等待，分析完成后将自动显示结果</p>
+                  </div>
 
-                    <!-- analyzing 状态下的失败原因展示（系统保持 analyzing 等待用户决策） -->
-                    <div x-show="currentTask && currentTask.failReason" 
-                         class="mt-4 mx-auto text-left rounded-lg p-4" 
-                         style="max-width: 600px; background: #fef2f2; border: 1px solid #fecaca;">
-                      <div class="flex items-center gap-2 mb-2">
-                        <span class="text-base">⚠️</span>
-                        <span class="text-sm font-medium" style="color: #dc2626;">分析遇到问题</span>
-                        <span class="text-xs px-2 py-0.5 rounded-full" 
-                              style="background: #fee2e2; color: #991b1b;"
-                              x-text="currentTask && currentTask.failCategory ? currentTask.failCategory : 'error'"></span>
-                      </div>
-                      <p class="text-xs mb-2" style="color: var(--apple-text-secondary);" x-text="currentTask && currentTask.failReason"></p>
-                      <!-- 退出码 -->
-                      <div x-show="currentTask && currentTask.cliExitCode != null" class="text-xs mt-1" style="color: var(--apple-text-tertiary);">
+                  <!-- 需要处理卡片（analyzing + failReason，进程已退出但任务未标记失败） -->
+                  <div x-show="currentTask && displayStatus(currentTask) === 'needs_attention'" class="attention-card">
+                    <div class="flex items-center gap-2 mb-2">
+                      <span class="text-base">⚠️</span>
+                      <span class="text-sm font-semibold" style="color: var(--warning-text)">需要处理</span>
+                      <span class="text-xs px-2 py-0.5 rounded-full attention-card__tag"
+                            x-text="currentTask && (currentTask.failCategory || 'error')"></span>
+                    </div>
+                    <p class="text-sm" style="color: var(--text-primary)">
+                      分析进程已退出，任务未被标记失败，可安全重试。
+                    </p>
+                    <p class="text-xs mt-1" style="color: var(--text-secondary)" x-text="currentTask && currentTask.failReason"></p>
+
+                    <!-- 诊断详情（可折叠） -->
+                    <button class="attention-card__toggle" @click="diagnosticsOpen = !diagnosticsOpen"
+                            x-text="diagnosticsOpen ? '收起诊断详情 ▲' : '展开诊断详情 ▼'"></button>
+                    <div x-show="diagnosticsOpen" class="mt-2">
+                      <div x-show="currentTask && currentTask.cliExitCode != null" class="text-xs mt-1" style="color: var(--text-tertiary)">
                         退出码: <span x-text="currentTask && currentTask.cliExitCode"></span>
                       </div>
-                      <!-- Agent 返回状态 -->
-                      <div x-show="currentTask && currentTask.agentReturnStatus" class="text-xs mt-1" style="color: var(--apple-text-tertiary);">
+                      <div x-show="currentTask && currentTask.agentReturnStatus" class="text-xs mt-1" style="color: var(--text-tertiary)">
                         Agent 状态: <span x-text="currentTask && currentTask.agentReturnStatus"></span>
                       </div>
-                      <!-- 终态错误 -->
-                      <div x-show="currentTask && currentTask.terminalError" class="text-xs mt-1" style="color: var(--apple-text-tertiary);">
+                      <div x-show="currentTask && currentTask.terminalError" class="text-xs mt-1" style="color: var(--text-tertiary)">
                         终态错误: <span x-text="currentTask && currentTask.terminalError"></span>
                       </div>
-                      <!-- CLI stderr 日志 -->
                       <div x-show="currentTask && currentTask.cliStderr" class="mt-3">
-                        <p class="text-xs font-medium mb-1" style="color: var(--apple-text-tertiary);">CLI 错误输出:</p>
-                        <pre class="text-xs p-2 rounded overflow-x-auto whitespace-pre-wrap break-all"
-                             style="background: var(--apple-bg-tertiary); color: var(--apple-text-secondary); border: 1px solid var(--apple-border); max-height: 150px; overflow-y: auto;"
+                        <p class="text-xs font-medium mb-1" style="color: var(--text-tertiary)">CLI 错误输出:</p>
+                        <pre class="text-xs p-2 rounded overflow-x-auto whitespace-pre-wrap break-all attention-card__pre"
                              x-text="currentTask && currentTask.cliStderr"></pre>
                       </div>
-                      <!-- CLI 原始 stdout（JSON 解析失败时） -->
                       <div x-show="currentTask && currentTask.cliRawStdout" class="mt-2">
-                        <p class="text-xs font-medium mb-1" style="color: var(--apple-text-tertiary);">CLI 原始输出:</p>
-                        <pre class="text-xs p-2 rounded overflow-x-auto whitespace-pre-wrap break-all"
-                             style="background: var(--apple-bg-tertiary); color: var(--apple-text-secondary); border: 1px solid var(--apple-border); max-height: 150px; overflow-y: auto;"
+                        <p class="text-xs font-medium mb-1" style="color: var(--text-tertiary)">CLI 原始输出:</p>
+                        <pre class="text-xs p-2 rounded overflow-x-auto whitespace-pre-wrap break-all attention-card__pre"
                              x-text="currentTask && currentTask.cliRawStdout"></pre>
                       </div>
-                      <!-- 缺失产物 -->
-                      <div x-show="currentTask && currentTask.missingOutputs && currentTask.missingOutputs.length > 0" class="text-xs mt-2" style="color: var(--apple-text-tertiary);">
+                      <div x-show="currentTask && currentTask.missingOutputs && currentTask.missingOutputs.length > 0"
+                           class="text-xs mt-2" style="color: var(--text-tertiary)">
                         缺失产物: <span x-text="currentTask && currentTask.missingOutputs && currentTask.missingOutputs.join(', ')"></span>
                       </div>
-                      <!-- 操作提示 -->
-                      <div class="text-xs mt-3 pt-2" style="color: var(--apple-text-tertiary); border-top: 1px solid #fecaca;">
-                        可点击下方"放弃任务"后重试，或等待系统自动恢复
-                      </div>
+                    </div>
+
+                    <!-- 操作按钮就地放置（P2 修复） -->
+                    <div class="flex gap-2 mt-4">
+                      <button @click="retryAnalysis(currentTask.id)" :disabled="retrying" class="btn-primary text-xs px-3 py-1.5">重试分析</button>
+                      <button @click="abortTask()" class="btn-secondary text-xs px-3 py-1.5" style="color: var(--danger)">放弃任务</button>
                     </div>
                   </div>
 
                   <!-- 失败提示 -->
                   <div x-show="currentTask && currentTask.status === 'failed'" class="p-6 text-center">
                     <div class="text-3xl mb-3">❌</div>
-                    <p class="text-sm font-medium" style="color: var(--apple-red)">分析失败</p>
+                    <p class="text-sm font-medium" style="color: var(--danger)">分析失败</p>
                     <p class="text-xs mt-2" style="color: var(--apple-text-tertiary)" x-text="currentTask && currentTask.failReason"></p>
                     <!-- 错误详情展示区：当 failReason 比较长时，用代码块样式展示 -->
                     <div x-show="currentTask && currentTask.failReason && currentTask.failReason.length > 50" 
@@ -678,6 +625,9 @@
 
                   <!-- 已完成：显示结果 -->
                   <div x-show="currentTask && currentTask.status === 'completed'">
+                    <p class="text-xs text-right mb-2" style="color: var(--text-tertiary)"
+                       x-show="lastRefreshedAt"
+                       x-text="'更新于 ' + TaskDisplay.formatAgo(lastRefreshedAt, nowTick)"></p>
                     <!-- 评分仪表盘 -->
                     <div x-show="scoreSummary" class="score-dashboard">
                       <div class="score-dashboard-header">
@@ -699,9 +649,9 @@
                         <template x-for="s in [1, 2, 3]" :key="s">
                           <div class="score-donut-card">
                             <svg class="score-donut" viewBox="0 0 100 100">
-                              <circle class="donut-track" cx="50" cy="50" r="42" fill="none" stroke="rgba(0,0,0,0.06)" stroke-width="8"/>
+                              <circle class="donut-track" cx="50" cy="50" r="42" fill="none" stroke-width="8"/>
                               <circle class="donut-fill" cx="50" cy="50" r="42" fill="none"
-                                      :stroke="scoreColor(s)" stroke-width="8" stroke-linecap="round"
+                                      :style="{ stroke: scoreColor(s) }" stroke-width="8" stroke-linecap="round"
                                       :stroke-dasharray="scoreDonutDasharray(s)"
                                       transform="rotate(-90 50 50)"
                                       style="transition: stroke-dasharray 1.2s cubic-bezier(0.4, 0, 0.2, 1)"/>
@@ -743,7 +693,7 @@
                       <template x-for="file in outputFiles.filter(f => f === 'analysis-report.md' || f === 'revised-faq.md')" :key="file">
                         <button @click="openDocViewer(currentTask.id, file)"
                                 class="text-xs flex items-center gap-1 px-3 py-1.5 rounded-lg transition"
-                                style="background: rgba(0,122,255,0.06); color: var(--apple-blue)">
+                                style="background: var(--accent-soft); color: var(--apple-blue)">
                           <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/>
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/>
@@ -757,7 +707,7 @@
                            x-show="outputFiles.filter(f => f !== 'analysis-report.md' && f !== 'revised-faq.md').length > 0">
                         <button @click="moreFilesOpen = !moreFilesOpen"
                                 class="text-xs flex items-center gap-1 px-3 py-1.5 rounded-lg transition"
-                                style="background: rgba(0,122,255,0.08); color: var(--apple-blue)">
+                                style="background: var(--accent-soft); color: var(--apple-blue)">
                           <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 12h.01M12 12h.01M19 12h.01M6 12a1 1 0 11-2 0 1 1 0 012 0zm7 0a1 1 0 11-2 0 1 1 0 012 0zm7 0a1 1 0 11-2 0 1 1 0 012 0z"/>
                           </svg>
@@ -771,7 +721,7 @@
                             <button @click="openDocViewer(currentTask.id, file); moreFilesOpen = false"
                                     class="text-xs text-left px-3 py-1.5 rounded-md transition"
                                     style="color: var(--apple-text-primary)"
-                                    @mouseenter="$el.style.background='rgba(0,122,255,0.06)'"
+                                    @mouseenter="$el.style.background='var(--accent-soft)'"
                                     @mouseleave="$el.style.background='transparent'">
                               <span x-text="file"></span>
                             </button>
@@ -874,7 +824,7 @@
         </div>
 
         <!-- 添加 Agent 表单 -->
-        <div x-show="showAddForm" x-transition class="card-static mb-4" style="border: 1px solid rgba(0, 122, 255, 0.2)">
+        <div x-show="showAddForm" x-transition class="card-static mb-4" style="border: 1px solid var(--accent-soft)">
           <h3 class="card-header">添加新 Agent</h3>
           <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
             <div>
@@ -953,7 +903,7 @@
                     <td class="text-center">
                       <button @click="removeAgent(index)"
                               :disabled="settingsAgents.length <= 1"
-                              class="transition disabled:opacity-30 disabled:cursor-not-allowed" style="color: var(--apple-red)"
+                              class="transition disabled:opacity-30 disabled:cursor-not-allowed" style="color: var(--danger)"
                               title="删除">
                         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/>
@@ -981,7 +931,7 @@
          x-transition:enter-start="opacity-0" x-transition:enter-end="opacity-100"
          x-transition:leave="transition ease-in duration-150"
          x-transition:leave-start="opacity-100" x-transition:leave-end="opacity-0"
-         class="doc-viewer-overlay" @click.self="closeDocViewer()" @keydown.escape.window="closeDocViewer()">
+         class="doc-viewer-overlay" @click.self="closeDocViewer()" @keydown.escape.window="docViewerOpen && closeDocViewer()">
       <div class="doc-viewer-panel" @click.stop>
         <div class="doc-viewer-header">
           <h3 class="text-base font-semibold truncate" style="color: var(--apple-text-primary)" x-text="docViewerTitle"></h3>
@@ -1042,6 +992,32 @@
 
   </div>
 
+  <!-- 统一确认弹窗 -->
+  <div x-show="modal.open" x-cloak class="modal-overlay"
+       @keydown.escape.window="modal.open && modal.dismissible && closeModal(false)">
+    <div class="modal-backdrop" @click="modal.dismissible && closeModal(false)"></div>
+    <div class="modal-card" role="dialog" aria-modal="true">
+      <h3 class="modal-title" x-text="modal.title"></h3>
+      <p class="modal-message" x-text="modal.message"></p>
+      <div class="modal-actions">
+        <button x-show="modal.showCancel" class="btn-secondary" @click="closeModal(false)" x-text="modal.cancelText"></button>
+        <button class="btn-primary" :class="{'modal-btn--danger': modal.destructive}" @click="closeModal(true)" x-text="modal.confirmText"></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 统一 Toast 堆叠 -->
+  <div class="toast-stack" x-cloak aria-live="polite">
+    <template x-for="t in toasts" :key="t.id">
+      <div class="toast-item" :role="(t.type === 'error' || t.type === 'warning') ? 'alert' : 'status'" :class="['toast-item--' + t.type, t.leaving ? 'toast-item--leaving' : '']">
+        <span class="toast-item__icon"
+              x-text="({ success: '✓', info: 'ℹ', warning: '⚠', error: '✕' })[t.type] || 'ℹ'"></span>
+        <span class="toast-item__text" x-text="t.message"></span>
+      </div>
+    </template>
+  </div>
+
+  <script src="/js/taskDisplay.js"></script>
   <script src="/js/batchAnalyzer.js"></script>
   <script src="/js/app.js"></script>
 </body>
