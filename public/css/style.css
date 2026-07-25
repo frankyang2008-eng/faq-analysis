@@ -2124,3 +2124,43 @@ select.input-field {
   justify-content: flex-end;
   gap: 12px;
 }
+
+/* --- Batch Pair Items --- */
+.batch-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 16px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+}
+
+.batch-item__index {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  flex-shrink: 0;
+  padding-top: 2px;
+}
+
+.batch-item__pair {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+/* 完整文件名换行，修复原 truncate 挤压 */
+.batch-item__name {
+  font-size: 13px;
+  color: var(--text-primary);
+  word-break: break-all;
+  white-space: normal;
+}
+
+.batch-item__arrow {
+  color: var(--text-tertiary);
+  font-size: 13px;
+  flex-shrink: 0;
+}
