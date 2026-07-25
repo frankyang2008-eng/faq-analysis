@@ -96,6 +96,7 @@
   --apple-red: var(--danger);
   --apple-gray-bg: var(--bg-base);
   --apple-gray-border: var(--border);
+  --apple-gray-50: var(--bg-secondary);
   --apple-gray-100: var(--gray-100);
   --apple-gray-200: var(--gray-200);
   --apple-gray-300: var(--gray-300);
@@ -109,6 +110,7 @@
   --apple-bg-secondary: var(--bg-secondary);
   --apple-bg-tertiary: var(--bg-base);
   --apple-border: var(--border);
+  --apple-purple: #8b5cf6;
 }
 
 /* ---- 主题切换过渡 + 动效可达性 ---- */
@@ -570,6 +572,7 @@ select.input-field {
 }
 
 .donut-track {
+  stroke: var(--gray-300);
   opacity: 0.4;
 }
 

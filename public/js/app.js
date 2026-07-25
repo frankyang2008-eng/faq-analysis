@@ -1507,7 +1507,7 @@ document.addEventListener('alpine:init', () => {
     },
 
     scoreColor(score) {
-      return { 1: '#34C759', 2: '#FF9500', 3: '#FF3B30' }[score] || '#AEAEB2';
+      return { 1: 'var(--success)', 2: 'var(--warning)', 3: 'var(--danger)' }[score] || 'var(--gray-500)';
     },
 
     scoreLabel(score) {

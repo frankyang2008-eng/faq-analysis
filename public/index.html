@@ -611,9 +611,9 @@
                   <!-- 队列等待指示器 -->
                   <div x-show="currentTask && currentTask.status === 'queued'" class="analyzing-indicator">
                     <div class="pulse-container">
-                      <div class="pulse-ring" style="border-color: #5856D6;"></div>
-                      <div class="pulse-ring delay-1" style="border-color: #5856D6;"></div>
-                      <div class="pulse-core" style="background: #5856D6;"></div>
+                      <div class="pulse-ring" style="border-color: var(--accent);"></div>
+                      <div class="pulse-ring delay-1" style="border-color: var(--accent);"></div>
+                      <div class="pulse-core" style="background: var(--accent);"></div>
                     </div>
                     <p class="text-sm font-medium mt-4" style="color: var(--apple-text-secondary)">任务正在排队等待...</p>
                     <p class="text-xs mt-1" style="color: var(--apple-text-tertiary)"
@@ -722,9 +722,9 @@
                         <template x-for="s in [1, 2, 3]" :key="s">
                           <div class="score-donut-card">
                             <svg class="score-donut" viewBox="0 0 100 100">
-                              <circle class="donut-track" cx="50" cy="50" r="42" fill="none" stroke="rgba(0,0,0,0.06)" stroke-width="8"/>
+                              <circle class="donut-track" cx="50" cy="50" r="42" fill="none" stroke-width="8"/>
                               <circle class="donut-fill" cx="50" cy="50" r="42" fill="none"
-                                      :stroke="scoreColor(s)" stroke-width="8" stroke-linecap="round"
+                                      :style="{ stroke: scoreColor(s) }" stroke-width="8" stroke-linecap="round"
                                       :stroke-dasharray="scoreDonutDasharray(s)"
                                       transform="rotate(-90 50 50)"
                                       style="transition: stroke-dasharray 1.2s cubic-bezier(0.4, 0, 0.2, 1)"/>
