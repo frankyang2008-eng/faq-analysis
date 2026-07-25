@@ -319,7 +319,7 @@
                           class="text-xs" style="color: var(--accent)"
                           x-text="'📁 ' + (task.originalImageFiles.length + task.faqImageFiles.length) + ' 张图片'"></span>
                     <span x-show="task.imageRefs.hasLocalRefs && task.originalImageFiles.length === 0 && task.faqImageFiles.length === 0"
-                          class="text-xs" style="color: var(--warning)"
+                          class="text-xs" style="color: var(--warning-text)"
                           x-text="'⚠ 检测到 ' + task.imageRefs.count + ' 个图片引用未上传'"></span>
                     <span x-show="task.status === 'pending'" class="text-xs" style="color: var(--success)">✓ 就绪</span>
                   </div>
@@ -393,7 +393,7 @@
             <template x-for="(task, index) in batchTasks" :key="task.id">
               <div class="file-item" style="padding: 8px 16px;">
                 <span class="text-sm font-medium" style="color: var(--apple-text-primary)" x-text="'#' + (index + 1)"></span>
-                <span class="text-sm flex-1" style="word-break: break-all;" x-text="task.originalFile.name"></span>
+                <span class="batch-item__name flex-1" x-text="task.originalFile.name"></span>
                 <span class="text-xs flex-shrink-0"
                       :style="task.status === 'triggered' ? 'color: var(--apple-green)' :
                               task.status === 'uploaded' ? 'color: var(--apple-blue)' :
@@ -557,7 +557,7 @@
                   <div x-show="currentTask && displayStatus(currentTask) === 'needs_attention'" class="attention-card">
                     <div class="flex items-center gap-2 mb-2">
                       <span class="text-base">⚠️</span>
-                      <span class="text-sm font-semibold" style="color: var(--warning)">需要处理</span>
+                      <span class="text-sm font-semibold" style="color: var(--warning-text)">需要处理</span>
                       <span class="text-xs px-2 py-0.5 rounded-full attention-card__tag"
                             x-text="currentTask && (currentTask.failCategory || 'error')"></span>
                     </div>
@@ -692,7 +692,7 @@
                       <template x-for="file in outputFiles.filter(f => f === 'analysis-report.md' || f === 'revised-faq.md')" :key="file">
                         <button @click="openDocViewer(currentTask.id, file)"
                                 class="text-xs flex items-center gap-1 px-3 py-1.5 rounded-lg transition"
-                                style="background: rgba(0,122,255,0.06); color: var(--apple-blue)">
+                                style="background: var(--accent-soft); color: var(--apple-blue)">
                           <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/>
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/>
@@ -706,7 +706,7 @@
                            x-show="outputFiles.filter(f => f !== 'analysis-report.md' && f !== 'revised-faq.md').length > 0">
                         <button @click="moreFilesOpen = !moreFilesOpen"
                                 class="text-xs flex items-center gap-1 px-3 py-1.5 rounded-lg transition"
-                                style="background: rgba(0,122,255,0.08); color: var(--apple-blue)">
+                                style="background: var(--accent-soft); color: var(--apple-blue)">
                           <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 12h.01M12 12h.01M19 12h.01M6 12a1 1 0 11-2 0 1 1 0 012 0zm7 0a1 1 0 11-2 0 1 1 0 012 0zm7 0a1 1 0 11-2 0 1 1 0 012 0z"/>
                           </svg>
@@ -720,7 +720,7 @@
                             <button @click="openDocViewer(currentTask.id, file); moreFilesOpen = false"
                                     class="text-xs text-left px-3 py-1.5 rounded-md transition"
                                     style="color: var(--apple-text-primary)"
-                                    @mouseenter="$el.style.background='rgba(0,122,255,0.06)'"
+                                    @mouseenter="$el.style.background='var(--accent-soft)'"
                                     @mouseleave="$el.style.background='transparent'">
                               <span x-text="file"></span>
                             </button>
@@ -823,7 +823,7 @@
         </div>
 
         <!-- 添加 Agent 表单 -->
-        <div x-show="showAddForm" x-transition class="card-static mb-4" style="border: 1px solid rgba(0, 122, 255, 0.2)">
+        <div x-show="showAddForm" x-transition class="card-static mb-4" style="border: 1px solid var(--accent-soft)">
           <h3 class="card-header">添加新 Agent</h3>
           <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
             <div>

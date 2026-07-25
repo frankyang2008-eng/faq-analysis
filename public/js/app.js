@@ -1367,7 +1367,7 @@ document.addEventListener('alpine:init', () => {
         needs_attention: 'badge-attention',
         completed: 'badge-completed',
         failed: 'badge-failed',
-        aborted: 'badge-failed',
+        aborted: 'badge-aborted',
       };
       return map[this.displayStatus(task)] || 'badge-pending';
     },
