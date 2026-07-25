@@ -29,6 +29,11 @@ describe('deriveDisplayStatus', () => {
     expect(deriveDisplayStatus({ status: 'failed', failReason: 'x' })).toBe('failed');
   });
 
+  test('aborted 原样透传，带 failReason 也不派生 needs_attention', () => {
+    expect(deriveDisplayStatus({ status: 'aborted' })).toBe('aborted');
+    expect(deriveDisplayStatus({ status: 'aborted', failReason: '用户主动放弃任务' })).toBe('aborted');
+  });
+
   test('空入参与未知状态回退 pending', () => {
     expect(deriveDisplayStatus(null)).toBe('pending');
     expect(deriveDisplayStatus({})).toBe('pending');
@@ -49,6 +54,10 @@ describe('displayStatusMeta', () => {
   test('未知状态回退 pending 配置', () => {
     expect(displayStatusMeta('nope')).toEqual(displayStatusMeta('pending'));
   });
+
+  test('aborted 有独立展示配置', () => {
+    expect(displayStatusMeta('aborted')).toEqual({ label: '已放弃', tone: 'gray', pulse: false });
+  });
 });
 
 describe('resolveQueuePosition', () => {
@@ -67,6 +76,14 @@ describe('resolveQueuePosition', () => {
     expect(resolveQueuePosition(tasks[0], tasks)).toBe(1); // a 在 b 之后
     expect(resolveQueuePosition(tasks[1], tasks)).toBe(0);
     expect(resolveQueuePosition(tasks[2], tasks)).toBe(0); // g2 独占
+  });
+
+  test('queuePosition 为 -1 或 NaN 时不直接返回，回退 queuedAt 推算', () => {
+    const task = { id: 'a', status: 'queued', queuePosition: -1, queuedAt: '2026-07-25T10:00:00Z', agentId: 'g1' };
+    const tasks = [task];
+    expect(resolveQueuePosition(task, tasks)).toBe(0);
+    const nanTask = { ...task, queuePosition: NaN };
+    expect(resolveQueuePosition(nanTask, [nanTask])).toBe(0);
   });
 
   test('非 queued / 缺 queuedAt / 列表缺失时返回 null', () => {

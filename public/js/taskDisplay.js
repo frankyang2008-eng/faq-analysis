@@ -9,6 +9,7 @@ const DISPLAY_STATUS_META = {
   needs_attention: { label: '需要处理', tone: 'orange', pulse: false },
   completed:       { label: '已完成',  tone: 'green',  pulse: false },
   failed:          { label: '已失败',  tone: 'red',    pulse: false },
+  aborted:         { label: '已放弃',  tone: 'gray',   pulse: false },
 };
 
 function deriveDisplayStatus(task) {
@@ -23,7 +24,7 @@ function displayStatusMeta(displayStatus) {
 
 function resolveQueuePosition(task, tasks) {
   if (!task) return null;
-  if (typeof task.queuePosition === 'number') return task.queuePosition;
+  if (Number.isFinite(task.queuePosition) && task.queuePosition >= 0) return task.queuePosition;
   if (task.status !== 'queued' || !task.queuedAt || !Array.isArray(tasks)) return null;
   const peers = tasks
     .filter(t => t && t.status === 'queued' && t.agentId === task.agentId && t.queuedAt)
