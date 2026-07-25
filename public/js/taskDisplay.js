@@ -1,0 +1,50 @@
+'use strict';
+
+// 展示层状态派生纯函数：只读 meta 字段，绝不回写后端状态（no-auto-fail 红线）
+
+const DISPLAY_STATUS_META = {
+  pending:         { label: '待分析',  tone: 'gray',   pulse: false },
+  queued:          { label: '排队中',  tone: 'blue',   pulse: false },
+  analyzing:       { label: '分析中',  tone: 'blue',   pulse: true  },
+  needs_attention: { label: '需要处理', tone: 'orange', pulse: false },
+  completed:       { label: '已完成',  tone: 'green',  pulse: false },
+  failed:          { label: '已失败',  tone: 'red',    pulse: false },
+};
+
+function deriveDisplayStatus(task) {
+  if (!task || !task.status) return 'pending';
+  if (task.status === 'analyzing' && task.failReason) return 'needs_attention';
+  return DISPLAY_STATUS_META[task.status] ? task.status : 'pending';
+}
+
+function displayStatusMeta(displayStatus) {
+  return DISPLAY_STATUS_META[displayStatus] || DISPLAY_STATUS_META.pending;
+}
+
+function resolveQueuePosition(task, tasks) {
+  if (!task) return null;
+  if (typeof task.queuePosition === 'number') return task.queuePosition;
+  if (task.status !== 'queued' || !task.queuedAt || !Array.isArray(tasks)) return null;
+  const peers = tasks
+    .filter(t => t && t.status === 'queued' && t.agentId === task.agentId && t.queuedAt)
+    .sort((a, b) => new Date(a.queuedAt) - new Date(b.queuedAt));
+  const idx = peers.findIndex(t => t.id === task.id);
+  return idx >= 0 ? idx : null;
+}
+
+function formatElapsed(startIso, nowMs) {
+  if (!startIso) return '';
+  const start = new Date(startIso).getTime();
+  if (!Number.isFinite(start) || !Number.isFinite(nowMs)) return '';
+  const sec = Math.max(0, Math.floor((nowMs - start) / 1000));
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
+}
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = { DISPLAY_STATUS_META, deriveDisplayStatus, displayStatusMeta, resolveQueuePosition, formatElapsed };
+}
+if (typeof window !== 'undefined') {
+  window.TaskDisplay = { DISPLAY_STATUS_META, deriveDisplayStatus, displayStatusMeta, resolveQueuePosition, formatElapsed };
+}
