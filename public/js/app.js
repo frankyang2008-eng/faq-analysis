@@ -288,18 +288,23 @@ document.addEventListener('alpine:init', () => {
 
     // 单文件本地图片引用扫描（选中即扫，就地提示）
     async _scanLocalRefs(file) {
-      const mdRegex = /!\[[^\]]*\]\(([^)]+)\)/g;
-      const htmlRegex = /<img[^>]+src=["']([^"']+)["'][^>]*>/gi;
-      const refs = [];
-      const text = await file.text();
-      let match;
-      while ((match = mdRegex.exec(text)) !== null) {
-        if (!/^https?:\/\//i.test(match[1].trim())) refs.push(match[1].trim());
+      try {
+        const mdRegex = /!\[[^\]]*\]\(([^)]+)\)/g;
+        const htmlRegex = /<img[^>]+src=["']([^"']+)["'][^>]*>/gi;
+        const refs = [];
+        const text = await file.text();
+        let match;
+        while ((match = mdRegex.exec(text)) !== null) {
+          if (!/^https?:\/\//i.test(match[1].trim())) refs.push(match[1].trim());
+        }
+        while ((match = htmlRegex.exec(text)) !== null) {
+          if (!/^https?:\/\//i.test(match[1].trim())) refs.push(match[1].trim());
+        }
+        return [...new Set(refs)];
+      } catch (e) {
+        // 读文件失败时兜底返回空数组，避免 refs 残留旧值
+        return [];
       }
-      while ((match = htmlRegex.exec(text)) !== null) {
-        if (!/^https?:\/\//i.test(match[1].trim())) refs.push(match[1].trim());
-      }
-      return [...new Set(refs)];
     },
 
     clearSelectedFile(type) {
@@ -1012,33 +1017,41 @@ document.addEventListener('alpine:init', () => {
 
     // 文件选择处理
     async handleFileSelect(event, type) {
-      const files = event.target.files;
-      if (type === 'original' && files[0]) {
-        this.originalFile = files[0];
-        this.originalSelectedAt = Date.now();
-        this.originalLocalRefs = await this._scanLocalRefs(files[0]);
-      } else if (type === 'faq' && files[0]) {
-        this.faqFile = files[0];
-        this.faqSelectedAt = Date.now();
-        this.faqLocalRefs = await this._scanLocalRefs(files[0]);
-      }
-      // 重置 input.value，确保下次选"相同文件"也能触发 change 事件
+      const file = event.target.files[0];
+      // 先重置 input.value，确保下次选"相同文件"也能触发 change 事件
       event.target.value = '';
+      if (!file) return;
+      if (type === 'original') {
+        this.originalFile = file;
+        this.originalSelectedAt = Date.now();
+        const refs = await this._scanLocalRefs(file);
+        // 扫描期间文件可能被换选/移除，仅在仍是当前文件时回填
+        if (this.originalFile === file) this.originalLocalRefs = refs;
+      } else if (type === 'faq') {
+        this.faqFile = file;
+        this.faqSelectedAt = Date.now();
+        const refs = await this._scanLocalRefs(file);
+        if (this.faqFile === file) this.faqLocalRefs = refs;
+      }
     },
 
     // 文件拖拽处理
     async handleDrop(event, type) {
       event.preventDefault();
       this.dragover[type] = false;
-      const files = event.dataTransfer.files;
-      if (type === 'original' && files[0]) {
-        this.originalFile = files[0];
+      const file = event.dataTransfer.files[0];
+      if (!file) return;
+      if (type === 'original') {
+        this.originalFile = file;
         this.originalSelectedAt = Date.now();
-        this.originalLocalRefs = await this._scanLocalRefs(files[0]);
-      } else if (type === 'faq' && files[0]) {
-        this.faqFile = files[0];
+        const refs = await this._scanLocalRefs(file);
+        // 扫描期间文件可能被换选/移除，仅在仍是当前文件时回填
+        if (this.originalFile === file) this.originalLocalRefs = refs;
+      } else if (type === 'faq') {
+        this.faqFile = file;
         this.faqSelectedAt = Date.now();
-        this.faqLocalRefs = await this._scanLocalRefs(files[0]);
+        const refs = await this._scanLocalRefs(file);
+        if (this.faqFile === file) this.faqLocalRefs = refs;
       }
     },
 
