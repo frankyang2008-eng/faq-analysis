@@ -18,6 +18,8 @@ document.addEventListener('alpine:init', () => {
       destructive: false, showCancel: true, dismissible: true,
     },
     _modalResolve: null,
+    toasts: [],
+    _toastSeq: 0,
     tasks: [],
     currentTask: null,
     outputContent: '',
@@ -643,28 +645,13 @@ document.addEventListener('alpine:init', () => {
       }
     },
 
-    // 简易 Toast 提示（非阻断式）
-    _showToast(message, type = 'info') {
-      const colors = {
-        info: { bg: 'rgba(0, 122, 255, 0.9)', icon: 'ℹ️' },
-        success: { bg: 'rgba(52, 199, 89, 0.9)', icon: '✅' },
-        warning: { bg: 'rgba(255, 149, 0, 0.9)', icon: '⚠️' }
-      };
-      const style = colors[type] || colors.info;
-      const toast = document.createElement('div');
-      toast.style.cssText = `
-        position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
-        background: ${style.bg}; color: #fff; padding: 10px 20px; border-radius: 12px;
-        font-size: 13px; font-weight: 500; z-index: 9999; white-space: nowrap;
-        box-shadow: 0 4px 20px rgba(0,0,0,0.15); backdrop-filter: blur(10px);
-        transition: opacity 0.3s ease;
-      `;
-      toast.textContent = style.icon + ' ' + message;
-      document.body.appendChild(toast);
+    // 统一 Toast：右上角堆叠胶囊，自动消退
+    _showToast(message, type = 'info', duration = 4000) {
+      const id = ++this._toastSeq;
+      this.toasts.push({ id, type, message });
       setTimeout(() => {
-        toast.style.opacity = '0';
-        setTimeout(() => toast.remove(), 300);
-      }, 3500);
+        this.toasts = this.toasts.filter(t => t.id !== id);
+      }, duration);
     },
 
     // 删除任务
