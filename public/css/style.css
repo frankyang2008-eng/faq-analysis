@@ -2037,6 +2037,15 @@ select.input-field {
   .upload-columns { grid-template-columns: 1fr; }
 }
 
+.upload-columns--pulse .upload-column {
+  animation: uploadColumnPulse 1.2s ease-out;
+}
+
+@keyframes uploadColumnPulse {
+  0% { border-color: var(--accent); box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 30%, transparent); }
+  100% { border-color: var(--border); box-shadow: var(--shadow-sm); }
+}
+
 .upload-column {
   background: var(--bg-elevated);
   border: 1px solid var(--border);

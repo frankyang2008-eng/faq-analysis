@@ -1490,6 +1490,17 @@ document.addEventListener('alpine:init', () => {
       if (view === 'settings') this.loadSettingsAgents();
     },
 
+    // 添加更多任务：滚回选择区并脉冲高亮（同屏时滚动无位移，高亮保证有可见反馈）
+    focusUploadColumns() {
+      const el = document.querySelector('.upload-columns');
+      if (!el) return;
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      el.classList.remove('upload-columns--pulse');
+      void el.offsetWidth;
+      el.classList.add('upload-columns--pulse');
+      setTimeout(() => el.classList.remove('upload-columns--pulse'), 1300);
+    },
+
     // 加载 Agent 列表
     async loadAgents() {
       try {
