@@ -45,6 +45,9 @@ document.addEventListener('alpine:init', () => {
     taskListCollapsed: false,
     loading: false,
     moreFilesOpen: false,
+    diagnosticsOpen: false,
+    nowTick: Date.now(),
+    lastRefreshedAt: null,
 
     // 上传文件
     originalFile: null,
@@ -89,6 +92,7 @@ document.addEventListener('alpine:init', () => {
       if (this.apiKey) {
         this.verifyApiKey();
       }
+      setInterval(() => { this.nowTick = Date.now(); }, 1000);
     },
 
     // 带认证的 fetch 包装，对网络层错误做指数退避重试
@@ -206,6 +210,7 @@ document.addEventListener('alpine:init', () => {
         const data = await res.json();
         if (data.success) {
           this.tasks = data.tasks || [];
+          this.lastRefreshedAt = Date.now();
         }
       } catch (e) {
         console.error('加载任务列表失败:', e);
@@ -536,6 +541,7 @@ document.addEventListener('alpine:init', () => {
           if (this.selectedTaskId === taskId) {
             this.currentTask = data.task;
           }
+          this.lastRefreshedAt = Date.now();
           // 列表里这个 task 的关键字段就地更新（避免请求全列表）
           // 关键 bug 修复：list 中 task 的 ID 字段是 .id，不是 .taskId（meta.json 字段名是 id）
           // 此前用 t.taskId 永远找不到，导致 list 永远显示旧的 analyzing 状态
@@ -594,6 +600,7 @@ document.addEventListener('alpine:init', () => {
     async selectTask(taskId) {
       this.closeSse();
       this.moreFilesOpen = false;
+      this.diagnosticsOpen = false;
 
       const seq = ++this._selectSeq;
       this.selectedTaskId = taskId;
@@ -965,6 +972,27 @@ document.addEventListener('alpine:init', () => {
       }
     },
 
+    // 一键重试：先放弃当前进程，成功后重新触发；放弃失败则中止并提示
+    async retryAnalysis(taskId) {
+      const ok = await this.appConfirm(
+        '将先终止当前分析进程，然后重新触发分析。任务数据不会丢失。',
+        { title: '重试分析？', confirmText: '重试' }
+      );
+      if (!ok) return;
+      try {
+        const res = await this.apiFetch(`/api/tasks/${taskId}/abort`, { method: 'POST' });
+        const data = await res.json();
+        if (!data.success) {
+          this.appAlert('放弃当前进程失败：' + (data.error || '未知错误') + '，已中止重试', '重试失败');
+          return;
+        }
+      } catch (e) {
+        this.appAlert('放弃当前进程失败：' + e.message + '，已中止重试', '重试失败');
+        return;
+      }
+      await this.triggerAnalysis(taskId);
+    },
+
     // 查看结果（兼容旧代码调用）
     async viewResult(taskId) {
       this.currentView = 'tasks';
@@ -1306,30 +1334,34 @@ document.addEventListener('alpine:init', () => {
       }
     },
 
-    // 状态标签样式
-    statusClass(status) {
+    // 展示状态派生（纯函数在 taskDisplay.js，绝不回写后端状态）
+    displayStatus(task) {
+      return window.TaskDisplay.deriveDisplayStatus(task);
+    },
+
+    displayBadgeClass(task) {
       const map = {
         pending: 'badge-pending',
         queued: 'badge-queued',
         analyzing: 'badge-analyzing',
+        needs_attention: 'badge-attention',
         completed: 'badge-completed',
-        failed: 'badge-failed'
+        failed: 'badge-failed',
+        aborted: 'badge-failed',
       };
-      return map[status] || 'badge-pending';
+      return map[this.displayStatus(task)] || 'badge-pending';
     },
 
-    // 状态文字
-    statusText(status, queuePosition) {
-      const map = {
-        pending: '待分析',
-        queued: '排队中',
-        analyzing: '分析中...',
-        completed: '已完成',
-        failed: '失败'
-      };
-      let text = map[status] || status;
-      if (status === 'queued' && typeof queuePosition === 'number') {
-        text += ` (第${queuePosition + 1}位)`;
+    displayStatusText(task) {
+      const ds = this.displayStatus(task);
+      let text = window.TaskDisplay.displayStatusMeta(ds).label;
+      if (ds === 'queued') {
+        const pos = window.TaskDisplay.resolveQueuePosition(task, this.tasks);
+        if (typeof pos === 'number') text += ` (第${pos + 1}位)`;
+      }
+      if (ds === 'analyzing') {
+        const el = window.TaskDisplay.formatElapsed(task && task.triggeredAt, this.nowTick);
+        if (el) text += ' · ' + el;
       }
       return text;
     },

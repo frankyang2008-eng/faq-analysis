@@ -2164,3 +2164,53 @@ select.input-field {
   font-size: 13px;
   flex-shrink: 0;
 }
+
+/* --- Needs Attention Card --- */
+.attention-card {
+  max-width: 640px;
+  margin: 24px auto;
+  padding: 20px;
+  text-align: left;
+  background: var(--warning-soft);
+  border: 1px solid var(--warning);
+  border-radius: var(--radius-lg);
+}
+
+.attention-card__tag {
+  background: var(--warning-soft);
+  color: var(--warning);
+  border: 1px solid var(--warning);
+}
+
+.attention-card__toggle {
+  margin-top: 10px;
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font-size: 12px;
+  cursor: pointer;
+  padding: 0;
+}
+
+.attention-card__pre {
+  background: var(--bg-base);
+  color: var(--text-secondary);
+  border: 1px solid var(--border);
+  max-height: 150px;
+  overflow-y: auto;
+}
+
+/* 徽章：需要处理（橙色，无脉冲） */
+.badge-attention {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+/* 状态点：需要处理（橙色常亮，停止 blink） */
+.status-dot-needs_attention {
+  background: var(--warning);
+  animation: none;
+}
+
+/* 状态点：已放弃（灰色常亮） */
+.status-dot-aborted { background: var(--apple-gray-400); }
