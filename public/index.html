@@ -321,7 +321,7 @@
                     <span x-show="task.imageRefs.hasLocalRefs && task.originalImageFiles.length === 0 && task.faqImageFiles.length === 0"
                           class="text-xs" style="color: var(--warning)"
                           x-text="'⚠ 检测到 ' + task.imageRefs.count + ' 个图片引用未上传'"></span>
-                    <span class="text-xs" style="color: var(--success)">✓ 就绪</span>
+                    <span x-show="task.status === 'pending'" class="text-xs" style="color: var(--success)">✓ 就绪</span>
                   </div>
                 </div>
                 <button @click="removeFromBatch(index)" style="color: var(--danger)" class="ml-2 flex-shrink-0" title="移除">
