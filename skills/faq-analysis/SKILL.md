@@ -101,8 +101,8 @@ version: 3.3-single-session
 - 1 分 = 逐字一致 + 参数 100% 匹配 + grep 通过。
 - 2 分 = 仅在原文范围内：参数微差 / 歧义 / 不完整 / 只能定位相关段落但无法逐字验证 / 不确定。必须在 reason 中注明具体原因（`需人工复核` / `证据不足` / `原文转述`）。
 - 3 分 = 以下任一情况：
-  - FAQ 答案与 original.md 原文证据存在明确矛盾（参数错误、范围错误、结论相反）；
-  - FAQ 内容超出 original.md 覆盖范围，无法 grep 到对应证据。
+  - FAQ 答案与 original.md 原文证据存在明确矛盾（参数错误、范围错误、结论相反）——`evidence_text` 必须是原文中与之矛盾的逐字片段；
+  - FAQ 内容超出 original.md 覆盖范围，无法 grep 到对应证据——`evidence_text` 必须置空字符串 `""`，`evidence` 写 `"original.md 未覆盖"`（自检时凭此豁免 grep 校验）。
 
 **禁止 1 分的情况**：写不出引用位置、引用是概括非逐字、混入原文外信息、grep 校验未通过。
 
@@ -141,7 +141,7 @@ exec awk '/^## .*[ \t]*(问题|Q)[ \t]*[0-9]+/ || /^### .*[ \t]*(问题|Q)[ \t]*
 exec awk '/^## .*[ \t]*(问题|Q)[ \t]*[0-9]+/ || /^### .*[ \t]*(问题|Q)[ \t]*[0-9]+/ {c++} END{print c+0}' {task-dir}/output/revised-faq.md
 exec cat {task-dir}/output/score-summary.json | jq ".total_questions, (.per_question_scores | length)"
 exec img_faq=$(grep -cE '!\[[^]]*\]\([^)]+\)' {task-dir}/faq.md || true); img_rev=$(grep -cE '!\[[^]]*\]\([^)]+\)' {task-dir}/output/revised-faq.md || true); [ "$img_faq" -eq "$img_rev" ] && echo "✅ 图片数量一致: $img_faq" || echo "❌ 图片数量不一致: faq=$img_faq revised=$img_rev"
-exec for q in $(cat {task-dir}/output/score-summary.json | jq -r '.per_question_scores[].q'); do text=$(cat {task-dir}/output/score-summary.json | jq -r ".per_question_scores[]|select(.q==$q)|.evidence_text"); [ -n "$text" ] && { grep -nF "$text" {task-dir}/original.md >/dev/null 2>&1 && echo "✅ Q$q" || echo "❌ Q$q 证据不在原文"; } || echo "⚠️ Q$q 缺 evidence_text"; done | tee {task-dir}/output/.evidence-check.txt
+exec for q in $(cat {task-dir}/output/score-summary.json | jq -r '.per_question_scores[].q'); do row=$(cat {task-dir}/output/score-summary.json | jq -c ".per_question_scores[]|select(.q==$q)"); text=$(echo "$row" | jq -r '.evidence_text'); score=$(echo "$row" | jq -r '.score'); if [ "$score" = "3" ] && [ -z "$text" ]; then echo "✅ Q$q 超范围豁免"; elif [ -n "$text" ]; then grep -nF "$text" {task-dir}/original.md >/dev/null 2>&1 && echo "✅ Q$q" || echo "❌ Q$q 证据不在原文"; else echo "⚠️ Q$q 缺 evidence_text"; fi; done | tee {task-dir}/output/.evidence-check.txt
 exec f={task-dir}/output/.evidence-check.txt; [ -f "$f" ] || { echo "[ERR] 校验文件不存在: $f" >&2; exit 2; }; fails=$(awk '/^❌|^⚠️/{c++} END{print c+0}' "$f"); if [ "$fails" -eq 0 ]; then echo "✅ 全部通过 ($(wc -l < "$f") 题)"; else echo "[FAIL] 发现 $fails 个失败/警告项："; grep -E "^❌|^⚠️" "$f"; exit 1; fi
 ```
 
@@ -150,7 +150,13 @@ exec f={task-dir}/output/.evidence-check.txt; [ -f "$f" ] || { echo "[ERR] 校�
 - exit 1：找到 ❌/⚠️ → 真有失败需修正（按下方规则下调分数后重新 write + 重跑自检）
 - exit 2：校验文件读不开 → 真错误（流程上游 tee 失败，需要排查）
 
-校验结果：❌ → 下调至 3 分 + reason 追加"证据无法定位/超出 original.md 范围"；⚠️ → 下调至 3 分 + reason 追加"缺少逐字证据/无法核对"。修正后重新 write + 重新校验。
+**校验结果处理（二分规则，与 R2/R3 对齐，禁止其他处理方式）**：
+- ❌ 证据 grep 不到，先判定原因，二选一：
+  - FAQ 内容超出 original.md 覆盖范围 → 下调至 **3 分** + reason 追加"超出 original.md 范围，证据无法定位"；
+  - 内容在原文范围内但 evidence_text 非逐字（转述/概括）→ 改为逐字片段后重跑校验；仍无法逐字命中 → 下调至 **2 分** + reason 追加"缺少逐字证据，需人工复核"。
+- ⚠️ 缺 evidence_text：能补出逐字片段 → 补齐后维持原分；补不出 → 按 ❌ 同规则二分处理。
+
+修正后重新 write + 重新校验，直至 exit 0。
 
 ---
 
