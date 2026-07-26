@@ -39,17 +39,17 @@ version: 3.4-single-session
 
 **R9 上下文预算与中止**：阶段零必须执行 CONTEXT_CHECK（安全预算：`meta.json.contextBudgetChars`，缺省 300000 字符；安全线系数 0.9 仅在此定义）：
 ```
-exec total=$(awk 'BEGIN{c=0} {c+=length($0)+1} END{print c}' {task-dir}/original.md {task-dir}/faq.md); budget=$(cat {task-dir}/meta.json | jq -r '.contextBudgetChars // 300000'); safe=$(awk -v b="$budget" 'BEGIN{printf "%.0f", b*0.9}'); echo "CONTEXT_CHECK chars=$total safe=$safe abort=$( [ "$total" -gt "$safe" ] && echo true || echo false )"
+exec total=$(awk 'BEGIN{c=0} {c+=length($0)+1} END{print c}' {task-dir}/original.md {task-dir}/faq.md); budget=$(cat {task-dir}/meta.json | jq -r '.contextBudgetChars // 300000'); safe=$(awk -v b="$budget" 'BEGIN{printf "%.0f", b*0.9}'); echo "$safe $total" > {task-dir}/output/.ctx-budget; : > {task-dir}/output/.ctx-ledger.txt; echo "CONTEXT_CHECK chars=$total safe=$safe abort=$( [ "$total" -gt "$safe" ] && echo true || echo false )"
 ```
 `abort=true` → 必须立即写齐 3 件套并标记 `abort_reason: context_overflow`，不得强行分析（中止流程见阶段零）。
 
 **R10 上下文兜底（flush）**：以字符数代理指标量化触发，不依赖主观感受。
 - 记账：阶段二 Step B 每条加载原文命令统一追加 `| tee -a {task-dir}/output/.ctx-ledger.txt`。
-- 检查点：每 10 题执行一次 FLUSH_CHECK（阈值 = 剩余预算 (safe − total) × 0.7，系数 0.7 仅在此定义；`<safe>`/`<total>` 填 CONTEXT_CHECK 输出值）：
+- 检查点：每 10 题执行一次 FLUSH_CHECK（阈值 = 剩余预算 (safe − total) × 0.7，系数 0.7 仅在此定义；预算值由 CONTEXT_CHECK 落盘的 `.ctx-budget` 读回，台账已由 CONTEXT_CHECK 初始化为空；台账用 `wc -c` 字节计数，对中文比字符口径偏大，只会提前 flush，方向保守）：
 ```
-exec loaded=$(wc -m < {task-dir}/output/.ctx-ledger.txt 2>/dev/null || echo 0); line=$(awk -v s=<safe> -v t=<total> 'BEGIN{printf "%.0f",(s-t)*0.7}'); echo "FLUSH_CHECK loaded=$loaded line=$line flush=$([ "$loaded" -gt "$line" ] && echo true || echo false)"
+exec read s t < {task-dir}/output/.ctx-budget; loaded=$(wc -c < {task-dir}/output/.ctx-ledger.txt); line=$(awk -v s="$s" -v t="$t" 'BEGIN{printf "%.0f",(s-t)*0.7}'); echo "FLUSH_CHECK loaded=$loaded line=$line flush=$([ "$loaded" -gt "$line" ] && echo true || echo false)"
 ```
-- `flush=true` → 立即停止剩余题目：已分析题写入 `score-summary.json`，未分析题在 `score_2_questions` 中标记 `"issue": "未完成-上下文占用过高"`，并确保 3 件套完整。
+- `flush=true` → 立即停止剩余题目：已分析题正常写入 `score-summary.json`；每道未分析题写入 `per_question_scores` 固定条目 `{"q":<N>,"score":2,"reason":"未完成-上下文占用过高，需人工复核","evidence":"上下文预算耗尽，未分析","evidence_text":""}`，并同步计入 `score_distribution.score_2` 与 `score_2_questions`（`issue: "未完成-上下文占用过高"`）；随后照常执行阶段四全部自检（Turn 4b 对该固定条目豁免，见 4b 命令），并确保 3 件套完整。
 - 主观触发（如系统提示截断）保留为兜底：只可提前 flush，不可推迟。
 
 ---
@@ -75,7 +75,7 @@ exec loaded=$(wc -m < {task-dir}/output/.ctx-ledger.txt 2>/dev/null || echo 0); 
      exec awk -v re='[ \t]*(问题|Q)[ \t]*[0-9]+' '$0~re{c++} END{print c+0}' {task-dir}/faq.md
      ```
    - 实际命中方法即 `count_method`（`"heading"` / `"fallback"`；两者均为 0 记 `"heading"`），阶段四写入 score-summary.json。
-   - **零题 guard**：若 N == 0：`exec cp {task-dir}/faq.md {task-dir}/output/revised-faq.md`（保结构、保图片）；write `score-summary.json`（`total_questions: 0`、`count_method` 照记、各数组为空、pass_rate/usable_rate 为 0.0）；write `analysis-report.md`（内容"未检测到题目"）；自检仅执行 Turn 4a + `exec ls -la {task-dir}/output/` 确认 3 件套，然后结束。
+   - **零题 guard**：若 N == 0，分三 turn 完成（每 turn ≤2 tool）：① `exec cp {task-dir}/faq.md {task-dir}/output/revised-faq.md`（保结构、保图片）+ write `score-summary.json`（`total_questions: 0`、`count_method` 照记、各数组为空、pass_rate/usable_rate 为 0.0）；② write `analysis-report.md`（内容"未检测到题目"）+ Turn 4a 题数命令；③ Turn 4a 图片命令 + `exec ls -la {task-dir}/output/` 确认 3 件套，然后结束。
 
 2. **上下文预算检查**：执行 R9 的 CONTEXT_CHECK 命令。若 `abort=true`，立即执行**中止流程**：
    - `exec cp {task-dir}/faq.md {task-dir}/output/revised-faq.md`
@@ -106,7 +106,7 @@ exec loaded=$(wc -m < {task-dir}/output/.ctx-ledger.txt 2>/dev/null || echo 0); 
 
 **评分（唯一定义源）**：
 - 1 分 = 逐字一致 + 参数 100% 匹配 + grep 通过。
-- 2 分 = 仅在原文范围内：参数微差 / 歧义 / 不完整 / 只能定位相关段落但无法逐字验证 / 不确定。reason 必须注明具体原因（`需人工复核` / `证据不足` / `原文转述`）。
+- 2 分 = 仅在原文范围内：参数微差 / 歧义 / 不完整 / 只能定位相关段落但无法逐字验证 / 不确定。reason 必须注明具体原因（`需人工复核` / `证据不足` / `原文转述`）。2 分且无法给出单行逐字片段时，必须写 `evidence_text=""` 且 `evidence="缺少逐字证据，需人工复核"`（空证据 2 分的唯一合法形态，构成 Turn 4b 豁免）。
 - 3 分 = 以下任一：
   - 矛盾类：FAQ 答案与 original.md 原文证据明确矛盾（参数错误、范围错误、结论相反）——`evidence_text` 必须是原文中与之矛盾的单行逐字片段；
   - 超范围类：FAQ 内容超出 original.md 覆盖范围，无法 grep 到对应证据——`evidence_text` 置空字符串 `""` 且 `evidence` 写 `"original.md 未覆盖"`（两个字段同时满足才构成 Turn 4b 豁免）。
@@ -125,8 +125,8 @@ exec loaded=$(wc -m < {task-dir}/output/.ctx-ledger.txt 2>/dev/null || echo 0); 
 
 > 唯一允许行为：连续调用 write/exec tool，禁止输出进度文字。全部自检通过后，唯一允许输出为 ≤ 200 字总结。
 
-**Turn 1**：write `revised-faq.md`（保留原结构，修订点用 `> **修订**: ...` 标记）+ `exec ls -la {task-dir}/output/`
-**Turn 2**：write `analysis-report.md`（≤ 1500 字符，含总览表+主要问题≤5项+修订摘要≤3项）+ `exec wc -m {task-dir}/output/analysis-report.md`
+**Turn 1**：write `revised-faq.md`（保留原结构，修订点用 `> **修订**: ...` 标记；标记文案中禁止出现可被题数正则命中的「问题N / QN」字样）+ `exec ls -la {task-dir}/output/`
+**Turn 2**：write `analysis-report.md`（正文控制在约 500 汉字内，含总览表+主要问题≤5项+修订摘要≤3项；硬校验 ≤ 4000 字节）+ `exec wc -c {task-dir}/output/analysis-report.md`
 **Turn 3**：write `score-summary.json`（content 必须是 JSON.stringify 后的字符串）+ `exec cat {task-dir}/output/score-summary.json | jq .total_questions`
 **Turn 4a**：R7 题数四方一致 + 图片数量一致
 **Turn 4b**：证据逐条 grep 校验 + 聚合判定
@@ -154,13 +154,13 @@ exec img_faq=$(grep -cE '!\[[^]]*\]\([^)]+\)' {task-dir}/faq.md || true); img_re
 
 **Turn 4b 命令**：
 ```
-exec for q in $(cat {task-dir}/output/score-summary.json | jq -r '.per_question_scores[].q'); do row=$(cat {task-dir}/output/score-summary.json | jq -c ".per_question_scores[]|select(.q==$q)"); text=$(echo "$row" | jq -r '.evidence_text // ""'); ev=$(echo "$row" | jq -r '.evidence // ""'); score=$(echo "$row" | jq -r '.score'); if [ "$score" = "3" ] && [ -z "$text" ] && [ "$ev" = "original.md 未覆盖" ]; then echo "✅ Q$q 超范围豁免"; elif [ -n "$text" ]; then grep -nF "$text" {task-dir}/original.md >/dev/null 2>&1 && echo "✅ Q$q" || echo "❌ Q$q 证据不在原文"; elif [ "$score" = "3" ]; then echo "❌ Q$q 矛盾类3分缺逐字矛盾片段"; else echo "⚠️ Q$q 缺 evidence_text"; fi; done | tee {task-dir}/output/.evidence-check.txt
+exec for q in $(cat {task-dir}/output/score-summary.json | jq -r '.per_question_scores[].q'); do row=$(cat {task-dir}/output/score-summary.json | jq -c ".per_question_scores[]|select(.q==$q)"); text=$(printf '%s\n' "$row" | jq -r '.evidence_text // ""'); ev=$(printf '%s\n' "$row" | jq -r '.evidence // ""'); score=$(printf '%s\n' "$row" | jq -r '.score'); if [ "$score" = "3" ] && [ -z "$text" ] && [ "$ev" = "original.md 未覆盖" ]; then echo "✅ Q$q 超范围豁免"; elif [ "$score" = "2" ] && [ -z "$text" ] && { [ "$ev" = "缺少逐字证据，需人工复核" ] || [ "$ev" = "上下文预算耗尽，未分析" ]; }; then echo "✅ Q$q 空证据2分豁免"; elif [ -n "$text" ]; then grep -nF "$text" {task-dir}/original.md >/dev/null 2>&1 && echo "✅ Q$q" || echo "❌ Q$q 证据不在原文"; elif [ "$score" = "3" ]; then echo "❌ Q$q 矛盾类3分缺逐字矛盾片段"; else echo "⚠️ Q$q 空证据非法标记"; fi; done | tee {task-dir}/output/.evidence-check.txt
 exec f={task-dir}/output/.evidence-check.txt; [ -f "$f" ] || { echo "[ERR] 校验文件不存在: $f" >&2; exit 2; }; fails=$(awk '/^❌|^⚠️/{c++} END{print c+0}' "$f"); if [ "$fails" -eq 0 ]; then echo "✅ 全部通过 ($(wc -l < "$f") 题)"; else echo "[FAIL] 发现 $fails 个失败/警告项："; grep -E "^❌|^⚠️" "$f"; exit 1; fi
 ```
 
 **Turn 4c 命令**（通过前提另含两项自查：未用 memory/摘要作证据；未引入原文外信息）：
 ```
-exec n=$(wc -m < {task-dir}/output/analysis-report.md); [ "$n" -le 1500 ] && echo "✅ 报告长度: $n 字符" || { echo "❌ 报告超长: $n > 1500 字符"; exit 1; }
+exec n=$(wc -c < {task-dir}/output/analysis-report.md); [ "$n" -le 4000 ] && echo "✅ 报告长度: $n 字节" || { echo "❌ 报告超长: $n > 4000 字节"; exit 1; }
 exec jq -e '(.per_question_scores|length) == .total_questions and ([.per_question_scores[]|select(.score==1)]|length) == .score_distribution.score_1 and ([.per_question_scores[]|select(.score==2)]|length) == .score_distribution.score_2 and ([.per_question_scores[]|select(.score==3)]|length) == .score_distribution.score_3 and (.score_2_questions|length) == .score_distribution.score_2 and (.score_3_questions|length) == .score_distribution.score_3' {task-dir}/output/score-summary.json >/dev/null && echo "✅ json 一致性" || { echo "❌ json 内部不一致"; exit 1; }
 ```
 （pass_rate/usable_rate 为浮点，不做等值校验，仅按公式生成。）
@@ -172,9 +172,9 @@ exec jq -e '(.per_question_scores|length) == .total_questions and ([.per_questio
 
 **❌ 处理三出口（与阶段二评分定义对齐，禁止其他处理方式）**：
 - **出口 1（超范围）**：FAQ 内容超出 original.md 覆盖 → 改判为 **3 分**，`evidence_text=""` + `evidence="original.md 未覆盖"`，reason 追加"超出 original.md 范围，证据无法定位"。
-- **出口 2（矛盾类 3 分证据失效）**：维持 3 分，evidence_text 修正为原文单行逐字矛盾片段后重跑；找不到任何矛盾片段 → "矛盾"判断无据 → 改判为 **2 分** + reason 追加"需人工复核"。
-- **出口 3（范围内非逐字）**：改为单行逐字片段后重跑；仍无法命中 → 改判为 **2 分** + reason 追加"缺少逐字证据，需人工复核"。
-- ⚠️ 缺 evidence_text：能补出逐字片段 → 补齐维持原分；补不出 → 按三出口处理。
+- **出口 2（矛盾类 3 分证据失效）**：维持 3 分，evidence_text 修正为原文单行逐字矛盾片段后重跑；找不到任何矛盾片段 → "矛盾"判断无据 → 改判为 **2 分** + reason 追加"需人工复核"。改判 2 分时按阶段二定义的空证据合法形态写 evidence 两字段。
+- **出口 3（范围内非逐字）**：改为单行逐字片段后重跑；仍无法命中 → 改判为 **2 分** + reason 追加"缺少逐字证据，需人工复核"。改判 2 分时按阶段二定义的空证据合法形态写 evidence 两字段。
+- ⚠️ 空证据非法标记：能补出单行逐字片段 → 补齐维持原分；补不出 → 1 分按出口 3 改判；2 分改写为空证据合法形态；3 分按出口 1/2 处理。
 
 **修正回路**：任一 ❌ 修正（改判、补证据、重写文件）后，重新 write 受影响文件，并从 **Turn 4a** 重新执行全部自检，直至 4a/4b/4c 全部通过。
 
@@ -185,4 +185,4 @@ exec jq -e '(.per_question_scores|length) == .total_questions and ([.per_questio
 - original.md/faq.md 不存在或空 → 报错，不写输出
 - 题数 = 0 → 按阶段零零题 guard 处理
 - 单题 5 次 tool call 无定论 → 评 2 分"需人工复核"
-- FLUSH_CHECK flush=true → 按 R10 flush 已分析部分，剩余题目标"未完成-上下文占用过高"
+- FLUSH_CHECK flush=true → 按 R10 flush：未分析题写固定 2 分条目，阶段四自检照常执行
