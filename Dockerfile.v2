@@ -89,7 +89,7 @@ RUN rm -f /etc/apt/sources.list.d/debian.sources && \
     printf 'deb %s/debian-security/ bookworm-security main contrib non-free non-free-firmware\n' "${DEBIAN_MIRROR}" >> /etc/apt/sources.list && \
     apt-get update && \
     apt-get install -y --no-install-recommends \
-        curl git hostname lsof openssl procps python3 tini jq tree && \
+        curl git hostname lsof openssl procps python3 supervisor tini jq tree && \
     rm -rf /var/lib/apt/lists/* && \
     update-ca-certificates
 
@@ -128,12 +128,20 @@ COPY --chown=node:node config ./config
 # 复制启动与健康检查脚本
 COPY --chown=node:node docker/entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY --chown=node:node docker/healthcheck.sh /usr/local/bin/healthcheck.sh
-RUN chmod 755 /usr/local/bin/entrypoint.sh /usr/local/bin/healthcheck.sh
+# supervisord 进程监督配置（root 拥有、全局可读即可；node 只需读）
+COPY docker/supervisor/supervisord.conf /etc/supervisor/supervisord.conf
+COPY docker/supervisor/conf.d/ /etc/supervisor/conf.d/
+COPY docker/supervisor/fatal-exit-listener.sh /etc/supervisor/fatal-exit-listener.sh
+# svc = supervisorctl 包装（容器内统一运维入口）
+COPY docker/svc /usr/local/bin/svc
+RUN chmod 755 /usr/local/bin/entrypoint.sh /usr/local/bin/healthcheck.sh \
+              /usr/local/bin/svc /etc/supervisor/fatal-exit-listener.sh
 
 # 创建运行时目录（容器内初始属主为 root，挂载后由 entrypoint 修正为 node）
+# /home/node/.supervisor：supervisord socket/pid 专属目录（镜像层，node 可写）
 RUN mkdir -p /home/node/.openclaw /home/node/.openclaw/agents /home/node/.openclaw/workspace \
-             /home/node/.openclaw/logs /app/data /app/config && \
-    chown -R node:node /home/node/.openclaw /app/data /app/config
+             /home/node/.openclaw/logs /home/node/.supervisor /app/data /app/config && \
+    chown -R node:node /home/node/.openclaw /home/node/.supervisor /app/data /app/config
 
 # OpenClaw 命令软链接（让 node 用户可直接调用 openclaw CLI）
 RUN ln -sf /opt/openclaw/openclaw.mjs /usr/local/bin/openclaw && \

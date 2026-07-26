@@ -1,0 +1,4 @@
+#!/bin/bash
+# svc = supervisorctl 包装（容器内统一运维入口）
+# 用法：docker exec FAQ-V2 svc status|stop|start|restart|tail ...
+exec supervisorctl -c /etc/supervisor/supervisord.conf "$@"

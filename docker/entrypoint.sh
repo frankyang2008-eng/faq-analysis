@@ -1,9 +1,11 @@
 #!/bin/bash
 # ============================================
 # FAQ-V2 容器启动入口
-# 启动顺序：OpenClaw Gateway → FAQ-V2 Web
+# 职责：一次性初始化（步骤 1~2.6）→ exec supervisord 进程监督
+# 进程编排：supervisord 管理 openclaw-gateway 与 faq-web 两个 program
+#   （见 docker/supervisor/*，设计文档 docs/superpowers/specs/2026-07-26-gateway-supervision-design.md）
 # 设计原则：
-#   - fail-fast：关键节点任一失败立即退出
+#   - fail-fast：初始化任一失败立即退出（发生在 supervisord 之前，容器退出由 unless-stopped 兜底）
 #   - 配置优先：宿主机挂载的 openclaw.json 优先于内嵌模板
 #   - 幂等：每次启动结果一致，不污染挂载配置
 # ============================================
@@ -13,7 +15,6 @@ set -o pipefail
 set -u
 
 LOG_DIR="/home/node/.openclaw/logs"
-GATEWAY_LOG="$LOG_DIR/gateway.log"
 INIT_LOG="$LOG_DIR/init.log"
 
 # 启动时清理 LOG_DIR：避免容器重启时 chown 在 USER node 模式下失败
@@ -209,53 +210,12 @@ for owned_dir in /app/config /app/data; do
 done
 
 # ============================================
-# 3. 启动 OpenClaw Gateway（后台）
-# --bind 合法值：loopback / lan / tailnet / auto / custom
-# 容器内使用 lan 暴露给同 docker 网络的服务（通过宿主机 38789 SSH 隧道访问）
+# 3. 移交 supervisord 进程监督
+# openclaw-gateway 与 faq-web 由 supervisord 拉起并监督：
+#   - 崩溃/OOM → 自动重启（autorestart=unexpected）
+#   - supervisorctl stop → 真停不拉起
+#   - 连续起不来 → FATAL → fatal-exit 监听器退出容器 → unless-stopped 兜底
+# 必须 exec：避免 bash 残留在 tini 与 supervisord 之间吞信号
 # ============================================
-log "启动 OpenClaw Gateway (port 18789, bind=lan)"
-nohup node /opt/openclaw/openclaw.mjs gateway \
-    --bind lan \
-    --port 18789 \
-    >> "$GATEWAY_LOG" 2>&1 &
-GATEWAY_PID=$!
-log "OpenClaw Gateway PID: $GATEWAY_PID"
-
-# ============================================
-# 4. 等待 Gateway 就绪（最多 90s）
-# ============================================
-GATEWAY_READY=false
-GATEWAY_WAIT_SECS=90
-
-for i in $(seq 1 $GATEWAY_WAIT_SECS); do
-    # 进程级早退检测：Gateway 已死则立即报错
-    if ! kill -0 "$GATEWAY_PID" 2>/dev/null; then
-        fatal "Gateway 进程意外退出 (PID=$GATEWAY_PID, 等待第 ${i}s)"
-        echo "[entrypoint] Gateway 日志最后 30 行：" >&2
-        tail -30 "$GATEWAY_LOG" >&2 || true
-        sleep 30  # backoff，避免 restart 风暴
-        exit 1
-    fi
-
-    if curl -sf --max-time 5 http://127.0.0.1:18789/healthz > /dev/null 2>&1; then
-        GATEWAY_READY=true
-        log "OpenClaw Gateway 健康 (耗时 ${i}s)"
-        break
-    fi
-    sleep 1
-done
-
-if [ "$GATEWAY_READY" != "true" ]; then
-    fatal "OpenClaw Gateway ${GATEWAY_WAIT_SECS}s 内未就绪"
-    echo "[entrypoint] Gateway 日志最后 30 行：" >&2
-    tail -30 "$GATEWAY_LOG" >&2 || true
-    sleep 30
-    exit 1
-fi
-
-# ============================================
-# 5. 启动 FAQ-V2 Web 服务（前台，exec 让 tini 接收信号）
-# ============================================
-log "启动 FAQ-V2 Web 服务 (port 33991)"
-cd /app
-exec node src/server.js
+log "初始化完成，移交 supervisord 进程监督"
+exec /usr/bin/supervisord -n -c /etc/supervisor/supervisord.conf

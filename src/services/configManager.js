@@ -228,7 +228,7 @@ async function _syncToOpenclawJson(agents) {
     log.info(`[configManager] openclaw.json 已同步 (${touched} 字段, schema valid)`);
     return null;
   } catch (e) {
-    // schema 校验失败 → 立即回滚，避免容器重启时 Gateway 启动失败
+    // schema 校验失败 → 立即回滚，避免 Gateway 重启（svc restart openclaw-gateway 或容器重启）时启动失败
     await fsPromises.writeFile(OPENCLAW_JSON, backup, 'utf-8');
     const stderr = e.stderr ? e.stderr.toString().slice(0, 200) : (e.message || '').slice(0, 200);
     return `openclaw.json schema 校验失败，已回滚: ${stderr}`;

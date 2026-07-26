@@ -49,7 +49,8 @@ The compose file pins `OPENCLAW_VERSION` (build arg) and image tag — bump both
 - **Language**: respond in **Simplified Chinese** by default (per `.trae/rules/project_rules.md`); code/comments in Chinese when added.
 - **Git**: prefer local git CLI for commit/push; reserve GitHub MCP for PR/Issue/cross-repo ops. Run `npm test` before committing when changing `src/`.
 - **Server/container writes**: when told "a task is running", do **no** write operations to the server/container (scp/docker exec/kubectl) — read-only queries only.
-- **OpenClaw config**: hot-reloadable fields (`agents.defaults.compaction.*`) need only an `openclaw.json` edit; gateway port/auth-token changes require a container restart. Validate with `openclaw doctor` first.
+- **OpenClaw config**: hot-reloadable fields (`agents.defaults.compaction.*`) need only an `openclaw.json` edit; gateway port/auth-token changes need `docker exec FAQ-V2 svc restart openclaw-gateway` (no container restart). Validate with `openclaw doctor` first.
+- **Process supervision (r29+)**: supervisord manages `openclaw-gateway` + `faq-web` inside the container. Operate via `docker exec FAQ-V2 svc status|stop|start|restart|tail <program>`. `openclaw gateway start/stop/restart` CLI is **deprecated in-container** (needs systemd/launchd; bypassing the supervisor causes false "unexpected exit" restarts). Crash/OOM → auto-restart; `svc stop` → stays stopped; FATAL → container exit → `unless-stopped` fallback.
 - **No new `*.md`/README** unless explicitly asked. Major events may go to `docs/reports/yyyy-MM-dd-*.md`.
 - `larkBot.js` is excluded from coverage; the lark integration is deprecated/legacy fallback.
 
