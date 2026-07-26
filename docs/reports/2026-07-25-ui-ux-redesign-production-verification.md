@@ -4,7 +4,7 @@
 **部署版本**：main `8f9b945`（merge: UI/UX 全量重设计，含 skill-optimization 27 commits，HEAD `ba545cb`）
 **目标环境**：115.191.54.21 · 容器 FAQ-V2 · 端口 127.0.0.1:33991
 **结论**：**前端部署与功能验证全部通过（PASS）**，无回归，无需回滚。
-**事故记录**：验证期间容器内 OpenClaw Gateway 被 cgroup OOM 杀死（与本次前端改动无关），已于 23:58 重启容器恢复并复验通过，详见第五节。
+**事故记录**：验证期间及次日凌晨容器内 OpenClaw Gateway 两次被 cgroup OOM 杀死（均与本次前端改动无关）。第一次 23:58 重启容器恢复（第五节）；第二次 2026-07-26 00:24 触发，已通过内存限额 2G→4G 结构性修复，task-20260725-002 经重启恢复机制自动转 completed（第六节）。
 
 ---
 
@@ -157,4 +157,14 @@ cgroup 内进程总和 ≈ 2.4–2.5GB，结构性超出 2GiB 限额：
 
 - 修改文件：`/usrdata/faq-v2/docker-compose.v2.yml` 第 141 行（deploy.resources.limits.memory: 2G → 4G）
 - 备份：`/usrdata/faq-v2/backup/docker-compose.v2.yml.bak-20260726-mem2G`
+- 本地回记：`3307f01`（memory 4G）、`e8df545`（版本锚点 beta.3/r28），本地与服务器 compose 已逐字节一致
 - 回滚：还原备份文件后 `docker compose -f docker-compose.v2.yml up -d` recreate 即可
+
+### task-20260725-002 最终验证结论
+
+- 终态：`status=completed`，`failReason=null`，无人工干预（no-auto-fail + 重启恢复复查机制生效）
+- 产物契约：`analysis-report.md` + `revised-faq.md` + `score-summary.json` 3/3 齐全，`missing=[]`
+- 恢复路径：OOM 中断（产物 2/3）→ 4G recreate → `restoreQueue` 判定产物不完整 → 3×90s 复查期内检出 3/3 → 自动置 completed
+- 修复后容器内存稳定：428.6MiB / 4GiB（占用约 10%）
+
+**结果：✅ PASS**
