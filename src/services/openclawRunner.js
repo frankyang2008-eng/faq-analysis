@@ -494,12 +494,18 @@ async function _initAnalysis(taskId, agentConfig) {
  * @returns {Promise<string|null>}
  */
 async function _readEntryStatus(dbPath, fullSessionKey) {
-  const rows = await sqliteReader.queryReadOnly(
-    dbPath,
-    'SELECT status FROM session_entries WHERE session_key = ? LIMIT 1',
-    [fullSessionKey]
-  );
-  return rows && rows[0] ? rows[0].status : null;
+  // beta.5 移除 session_entries，状态迁至 session_nodes.status；按新→旧尝试，表缺失时跳过
+  const candidates = [
+    'SELECT status FROM session_nodes WHERE session_key = ? LIMIT 1',
+    'SELECT status FROM session_entries WHERE session_key = ? LIMIT 1'
+  ];
+  for (const sql of candidates) {
+    try {
+      const rows = await sqliteReader.queryReadOnly(dbPath, sql, [fullSessionKey]);
+      if (rows && rows[0]) return rows[0].status;
+    } catch (_) { /* no such table 等 schema 差异：尝试下一候选 */ }
+  }
+  return null;
 }
 
 /**

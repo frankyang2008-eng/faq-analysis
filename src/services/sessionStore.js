@@ -12,27 +12,35 @@ function resolveDbPath(agentId, baseDir = DEFAULT_BASE_DIR) {
   return path.join(baseDir, agentId, 'agent', 'openclaw-agent.sqlite');
 }
 
+// session_key → session_id 的候选查询，按 schema 新→旧排列：
+//   beta.5：session_routes/sessions 被移除，路由迁入 session_nodes(current_session_id)，
+//           明细在 session_windows（2026-07-30 生产实测，两代任务均已迁移）
+//   beta.2/3：session_routes（权威）→ sessions（回落）
+// 单表查询失败（如 no such table）视为该代 schema 不存在，跳过继续，实现双向兼容。
+const SESSION_ID_LOOKUPS = [
+  'SELECT current_session_id AS session_id FROM session_nodes WHERE session_key = ? LIMIT 1',
+  'SELECT session_id FROM session_windows WHERE session_key = ? ORDER BY created_at DESC LIMIT 1',
+  'SELECT session_id FROM session_routes WHERE session_key = ? LIMIT 1',
+  'SELECT session_id FROM sessions WHERE session_key = ? LIMIT 1'
+];
+
 /**
- * 由完整 session_key 解析 session_id。
- * 先查 session_routes（权威路由表），未命中再回落 sessions 表；都无则返回 null。
+ * 由完整 session_key 解析 session_id（兼容 beta.2/3 与 beta.5 两代 schema）。
  * @param {string} fullSessionKey - 形如 agent:<agentId>:<shortKey>
  * @param {object} deps
  * @param {(sql:string, params:Array)=>Promise<Array<object>>} deps.query - 只读查询（注入便于单测）
  * @returns {Promise<string|null>}
  */
 async function resolveSessionId(fullSessionKey, { query } = {}) {
-  const routeRows = await query(
-    'SELECT session_id FROM session_routes WHERE session_key = ? LIMIT 1',
-    [fullSessionKey]
-  );
-  if (routeRows && routeRows[0] && routeRows[0].session_id) return routeRows[0].session_id;
-
-  const sessRows = await query(
-    'SELECT session_id FROM sessions WHERE session_key = ? LIMIT 1',
-    [fullSessionKey]
-  );
-  if (sessRows && sessRows[0] && sessRows[0].session_id) return sessRows[0].session_id;
-
+  for (const sql of SESSION_ID_LOOKUPS) {
+    let rows;
+    try {
+      rows = await query(sql, [fullSessionKey]);
+    } catch (_) {
+      continue;
+    }
+    if (rows && rows[0] && rows[0].session_id) return rows[0].session_id;
+  }
   return null;
 }
 
@@ -51,13 +59,14 @@ async function getTranscript(fullSessionKey, { query, readTranscript } = {}) {
   return { sessionId, events };
 }
 
-// session_entries.status → 粗粒度终态回落（M7 空退出歧义：runtime 已被 prune 时）
+// 会话状态 → 粗粒度终态回落（M7 空退出歧义：runtime 已被 prune 时）
+// 状态源：beta.5 = session_nodes.status；beta.2/3 = session_entries.status（枚举一致：running/done/failed/killed）
 function statusToTerminal(status) {
   if (status === 'done') {
-    return { category: 'success', reason: 'session_entries.status=done', source: 'status-fallback' };
+    return { category: 'success', reason: 'session_status=done', source: 'status-fallback' };
   }
   // failed / killed / timeout / 其他非 running 终态：粗粒度归为 unknown-error
-  return { category: 'unknown-error', reason: `session_entries.status=${status}`, source: 'status-fallback' };
+  return { category: 'unknown-error', reason: `session_status=${status}`, source: 'status-fallback' };
 }
 
 /**

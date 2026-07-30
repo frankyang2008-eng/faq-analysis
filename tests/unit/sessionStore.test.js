@@ -95,20 +95,42 @@ describe('sessionStore.resolveDbPath()', () => {
 });
 
 describe('sessionStore.resolveSessionId()', () => {
-  test('优先命中 session_routes 返回 session_id', async () => {
+  test('beta.5：优先命中 session_nodes（current_session_id）', async () => {
     const calls = [];
     const query = async (sql, params) => {
       calls.push({ sql, params });
+      if (/session_nodes/.test(sql)) return [{ session_id: 'sid-nodes' }];
+      return [{ session_id: 'sid-other' }];
+    };
+    const sid = await sessionStore.resolveSessionId('agent:faq-analysis-v2:main', { query });
+    expect(sid).toBe('sid-nodes');
+    expect(calls).toHaveLength(1);
+    expect(calls[0].params).toEqual(['agent:faq-analysis-v2:main']);
+  });
+
+  test('session_nodes 未命中时回落 session_windows', async () => {
+    const query = async (sql) => {
+      if (/session_nodes/.test(sql)) return [];
+      if (/session_windows/.test(sql)) return [{ session_id: 'sid-windows' }];
+      return [];
+    };
+    const sid = await sessionStore.resolveSessionId('agent:x:y', { query });
+    expect(sid).toBe('sid-windows');
+  });
+
+  test('beta.2/3 兼容：新表不存在（查询抛错）时回落 session_routes', async () => {
+    const query = async (sql) => {
+      if (/session_nodes|session_windows/.test(sql)) throw new Error('no such table');
       if (/session_routes/.test(sql)) return [{ session_id: 'sid-routes' }];
-      return [{ session_id: 'sid-sessions' }];
+      return [];
     };
     const sid = await sessionStore.resolveSessionId('agent:faq-analysis-v2:main', { query });
     expect(sid).toBe('sid-routes');
-    expect(calls[0].params).toEqual(['agent:faq-analysis-v2:main']);
   });
 
   test('session_routes 未命中时回落 sessions 表', async () => {
     const query = async (sql) => {
+      if (/session_nodes|session_windows/.test(sql)) throw new Error('no such table');
       if (/session_routes/.test(sql)) return [];
       return [{ session_id: 'sid-sessions' }];
     };
@@ -116,9 +138,15 @@ describe('sessionStore.resolveSessionId()', () => {
     expect(sid).toBe('sid-sessions');
   });
 
-  test('两处都未命中返回 null', async () => {
+  test('所有候选都未命中返回 null', async () => {
     const query = async () => [];
     const sid = await sessionStore.resolveSessionId('agent:x:missing', { query });
+    expect(sid).toBeNull();
+  });
+
+  test('所有候选查询全部抛错时返回 null（不向上抛）', async () => {
+    const query = async () => { throw new Error('no such table'); };
+    const sid = await sessionStore.resolveSessionId('agent:x:y', { query });
     expect(sid).toBeNull();
   });
 });
