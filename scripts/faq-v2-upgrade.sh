@@ -15,6 +15,7 @@
 #   --dry-run               仅预检，不变更
 #   --no-backup             跳过数据备份（不推荐）
 #   --skip-verify           跳过升级后 verify
+#   --skip-doctor           跳过切换前 doctor --fix 预检（不推荐）
 #   --no-auto-rollback      验证失败时不自动回退
 #   --image-tag TAG         自定义新镜像 tag（默认: 自动递增 r<n+1>）
 #   --health-timeout SEC    健康检查超时（默认 90）
@@ -24,7 +25,7 @@
 #   Phase 1: 预检（锁/工具/版本/磁盘/容器健康）
 #   Phase 2: 备份（数据卷 + 镜像 tag + compose）
 #   Phase 3: 构建（新镜像）
-#   Phase 4: 切换（compose recreate）
+#   Phase 4: 切换（停容器→预修 state DB→doctor --fix 预检→compose recreate）
 #   Phase 5: 验证（调用 verify 脚本）
 #   Phase 6: 收尾（标签维护 + 摘要）
 # =============================================================================
@@ -40,6 +41,7 @@ ASSUME_YES=false
 DRY_RUN=false
 SKIP_BACKUP=false
 SKIP_VERIFY=false
+SKIP_DOCTOR=false
 AUTO_ROLLBACK=true
 HEALTH_TIMEOUT=90
 NEW_VERSION=""
@@ -64,6 +66,7 @@ usage() {
   --dry-run               仅预检，不变更
   --no-backup             跳过数据备份（不推荐）
   --skip-verify           跳过升级后 verify
+  --skip-doctor           跳过切换前 doctor --fix 预检（不推荐）
   --no-auto-rollback      验证失败时不自动回退
   --image-tag TAG         自定义新镜像 tag（默认: 2026.06.12-r<n+1>）
   --health-timeout SEC    健康检查超时（默认 90s）
@@ -80,6 +83,7 @@ while [ $# -gt 0 ]; do
         --dry-run) DRY_RUN=true; shift ;;
         --no-backup) SKIP_BACKUP=true; shift ;;
         --skip-verify) SKIP_VERIFY=true; shift ;;
+        --skip-doctor) SKIP_DOCTOR=true; shift ;;
         --no-auto-rollback) AUTO_ROLLBACK=false; shift ;;
         --image-tag) CUSTOM_IMAGE_TAG="$2"; shift 2 ;;
         --health-timeout) HEALTH_TIMEOUT="$2"; shift 2 ;;
@@ -101,10 +105,19 @@ cleanup() {
 
         # 已经构建出新镜像但切换失败 → 自动回退（如果启用）
         if [ "$AUTO_ROLLBACK" = "true" ] && [ -n "$ROLLBACK_TAG" ]; then
-            if echo "${PHASE_DONE:-}" | grep -qE 'phase4|phase5'; then
+            # 【修复 C】仅 phase4（旧容器已停、新版本未 healthy = 服务中断）才自动回退。
+            # phase5/6 时容器已 healthy 运行新版本：此后失败多为检查项问题
+            # （如 2026-08-02 beta.7 的 .agents.list 误报），此时自动回退会把健康
+            # 部署 nuking 回旧版，且 doctor 已迁移配置 → 旧镜像+新数据的二次事故。
+            # 故 phase5/6 只告警、不自动回退，留人工定夺。
+            if [ "${PHASE_DONE:-}" = "phase4" ]; then
                 warn "尝试自动回退到 $ROLLBACK_TAG ..."
-                "$SCRIPT_DIR/faq-v2-rollback.sh" "$ROLLBACK_TAG" --yes 2>&1 | tee -a "$LOG_FILE" || \
+                # 【修复 B】本脚本持有升级锁（fd 200），回滚子进程须凭
+                # FAQ_V2_LOCK_HELD=1 跳过重复取锁，否则 acquire_lock 自死锁。
+                FAQ_V2_LOCK_HELD=1 "$SCRIPT_DIR/faq-v2-rollback.sh" "$ROLLBACK_TAG" --yes 2>&1 | tee -a "$LOG_FILE" || \
                     fail "自动回退失败！需人工介入：$SCRIPT_DIR/faq-v2-rollback.sh"
+            elif [ "${PHASE_DONE:-}" = "phase5" ] || [ "${PHASE_DONE:-}" = "phase6" ]; then
+                warn "phase=${PHASE_DONE} 时容器已健康运行新版本，不自动回退（避免误伤可用部署）。请人工核查失败项；确需回退请手动执行: $SCRIPT_DIR/faq-v2-rollback.sh $ROLLBACK_TAG"
             fi
         fi
     fi
@@ -323,6 +336,64 @@ phase3_build() {
 }
 
 # ============================================================================
+# pre-migration doctor：在启动新网关前用新镜像修复/校验配置与数据
+# ============================================================================
+# 动机（2026-08-01 beta.6 崩溃循环事故）：beta.6 将退休键
+# agents.defaults.compaction.truncateAfterCompaction 列为启动期致命
+# （exit 78 EX_CONFIG），而自动迁移只在 doctor --fix / 配置写入路径触发，
+# 不在网关启动时跑。旧脚本无此预检 → 切换后网关崩溃循环、健康检查超时、
+# 生产中断 ~50min。在「旧容器已停（state 锁空闲）、新容器未启动」的窗口
+# 用新镜像跑 doctor --fix，可在切换前自动修复此类配置/schema 问题。
+#
+# 已实测（beta.6 镜像 faq-v2-openclaw:2026.06.20-r31）：
+#   - config 干净（last-good 也干净）→ auto-restored from last-known-good，exit 0
+#   - config 与 last-good 均含退休键 → 迁移路径 Removed retired ...，exit 0
+#   - 合法配置幂等 no-op，不破坏其它 compaction 调优项
+# 因此 doctor --fix 对该类故障是可靠硬门槛。
+#
+# 注：刻意不带 Explorer 脚本的 `compact` grep 校验——beta.1 上
+# `noncanonical|unexpected trigger` 曾误报。切换后的 container_wait_healthy +
+# 已修复的自动回退才是真正的兜底；doctor --fix 仅负责切换前修复配置/schema。
+doctor_oneshot() {
+    # 在一次性容器中对 openclaw-data 卷运行 `openclaw doctor "$@"`，返回其退出码。
+    # --entrypoint openclaw：绕过 tini/entrypoint.sh，直接执行 openclaw CLI。
+    # 镜像 USER=node(1000)，与数据卷属主一致，写回不会改变属主。
+    docker run --rm \
+        --entrypoint openclaw \
+        -v "$PROJECT_DIR/openclaw-data:/home/node/.openclaw" \
+        -e HOME=/home/node \
+        -e OPENCLAW_CONFIG_DIR=/home/node/.openclaw \
+        -e OPENCLAW_DATA_DIR=/home/node/.openclaw \
+        -e OPENCLAW_WORKSPACE_DIR=/home/node/.openclaw/workspace \
+        -e OPENCLAW_LOG_DIR=/home/node/.openclaw/logs \
+        -e TZ=Asia/Shanghai \
+        "${IMAGE_REPO}:${NEW_IMAGE_TAG}" \
+        doctor "$@"
+}
+
+run_pre_migration_doctor() {
+    if [ "$SKIP_DOCTOR" = "true" ]; then
+        warn "已跳过 pre-migration doctor（--skip-doctor）。配置/schema 问题可能导致新网关启动失败。"
+        return 0
+    fi
+    info "🏥 [pre-migration] 用新镜像 ${IMAGE_REPO}:${NEW_IMAGE_TAG} 运行 doctor --fix（gateway 已停，锁空闲）..."
+
+    local fix_out="$LOG_DIR/pre-migration-doctor-$RUN_ID.log"
+    local rc=0
+    set +e
+    doctor_oneshot --fix --non-interactive --yes > "$fix_out" 2>&1
+    rc=$?
+    set -e
+    # 落日志 + 控制台回显（逐行前缀，便于在面板日志流中区分）
+    sed 's/^/  | /' "$fix_out" 2>/dev/null || true
+    if [ "$rc" -ne 0 ]; then
+        fail "pre-migration doctor --fix 失败 (exit=$rc)，日志: $fix_out"
+        die "数据/配置存在 doctor 无法修复的问题，已中止切换（自动回退将恢复旧版本）。可排查后重跑，或加 --skip-doctor 跳过（风险自负）。手动诊断: docker run --rm --entrypoint openclaw -v $PROJECT_DIR/openclaw-data:/home/node/.openclaw ${IMAGE_REPO}:${NEW_IMAGE_TAG} doctor --fix"
+    fi
+    ok "pre-migration doctor --fix 通过（配置/schema 已就绪）"
+}
+
+# ============================================================================
 # Phase 4: 切换容器
 # ============================================================================
 phase4_switch() {
@@ -336,7 +407,20 @@ phase4_switch() {
     info "停止旧容器以预修 state DB ..."
     # compose_run 本身不 tee（与 compose_up/down/recreate 不同），这里补 tee 落 LOG_FILE
     compose_run stop 2>&1 | tee -a "$LOG_FILE" || die "停止容器失败"
+
+    # 【修复 2：PHASE_DONE 门槛 bug】容器一旦停止，切换即不可逆开始：此后任何
+    # 失败（预修/doctor/recreate/健康检查）都必须触发自动回退。原脚本把
+    # PHASE_DONE="phase4" 放在本阶段末尾，导致健康检查失败时 PHASE_DONE 仍为
+    # phase3、cleanup 的 `grep -qE 'phase4|phase5'` 门槛不匹配、自动回退被静默
+    # 跳过（2026-08-01 beta.6 事故，生产中断 ~50min）。故在停容器成功后立即置位。
+    PHASE_DONE="phase4"
+
     pre_fix_state_db_schema "$PROJECT_DIR/openclaw-data/state/openclaw.sqlite" "$BACKUP_DIR"
+
+    # 【修复 1：pre-migration doctor】切换前用新镜像跑 doctor --fix，修复配置/schema
+    #（如 beta.6 退休键）。失败则 die → cleanup 见 PHASE_DONE=phase4 → 自动回退到
+    # 旧镜像，服务不中断。
+    run_pre_migration_doctor
     # ────────────────────────────────────────────────────────────────────
 
     info "force-recreate 容器..."
@@ -344,7 +428,10 @@ phase4_switch() {
 
     container_wait_healthy "$CONTAINER_NAME" "$HEALTH_TIMEOUT" || die "容器未达到 healthy"
 
-    PHASE_DONE="phase4"
+    # 【修复 C】容器已 healthy 运行新版本 → 不可逆点已过、服务已恢复。此后
+    # （phase5 verify / phase6 收尾）的任何失败都不再是「容器起不来」，不应触发
+    # 自动回退。故在此把 PHASE_DONE 推进到 phase5（cleanup 仅对 phase4 回退）。
+    PHASE_DONE="phase5"
 }
 
 # ============================================================================

@@ -334,10 +334,13 @@ verify_config() {
     fi
 
     # 必需字段检查
+    # 注：agent 已迁移为目录式管理（~/.openclaw/agents/<id>/agent），不再内联于
+    # openclaw.json 的 .agents.list（2026-08-02 beta.7 误报：live 配置无此字段而
+    # 误判 FAIL，触发了一次本不必要的自动回退）。agent 存在性由维度 6 verify_agents
+    # 通过 `openclaw agents list` + agent 目录检查，故此处不再校验 .agents.list。
     local required_paths=(
         ".gateway.port"
         ".gateway.auth.token"
-        ".agents.list[0].id"
         ".models.providers"
     )
     local config_json

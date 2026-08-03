@@ -77,6 +77,16 @@ require_cmd() {
 # 用法：acquire_lock "/usrdata/faq-v2/.upgrade.lock"
 # ============================================================================
 acquire_lock() {
+    # 【修复 B：自动回滚自死锁】升级脚本 EXIT trap 内会同步调用回滚脚本，而父进程
+    # （升级）全程持有本锁（fd 200）。回滚子进程若不跳过，会对同一锁文件二次
+    # `flock -n` 失败、误报「另一个进程正在运行」而自杀（2026-08-02 beta.7 复盘：
+    # 自动回滚因此从未真正生效）。父进程通过 FAQ_V2_LOCK_HELD=1 显式告知子进程
+    # 「锁已由祖先持有」，跳过重复取锁。父进程存活期间互斥仍有效（锁随其 fd 200
+    # 持有至进程退出）；人工独立运行（未设该变量）不受影响、照常取锁。
+    if [ "${FAQ_V2_LOCK_HELD:-}" = "1" ]; then
+        info "检测到 FAQ_V2_LOCK_HELD=1（父进程已持锁），跳过重复取锁"
+        return 0
+    fi
     local lock_file="${1:-$PROJECT_DIR/.faq-v2-script.lock}"
     # 用 fd 200 持有锁，脚本退出时自动释放
     exec 200>"$lock_file"
