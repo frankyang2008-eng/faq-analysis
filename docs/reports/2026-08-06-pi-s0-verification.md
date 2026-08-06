@@ -63,3 +63,12 @@ session → agent_start → turn_start
 - 失败路径 exit code 与 stderr 形态（模型 401/超时/无网络）
 - `--session-id` 复用已存在会话时的 resume 语义（重启恢复路径依赖）
 - pi 访问 volcengine-agent-plan 模型的 provider 配置方式（pi 默认 provider=google；模型目录/自定义 provider 接入待 S4 一并实测）
+
+## 6. 补充验证（2026-08-06 晚）：provider 三层验证通过
+
+- **配置层**：`~/.pi/agent/models.json` 已含 `volcengine-agent-plan` provider（baseUrl=Ark、`api: openai-completions`、authHeader、10 模型含 contextWindow/maxTokens/reasoning 元数据）——无需新增配置
+- **参数层**：`thinkingLevelMap` 已定义映射（deepseek-v4-flash：off/minimal/low/medium→无推理参数，high→"high"，max→"max"）；实测 `--thinking high` 时 usage 含 `reasoning: 13` tokens，映射生效
+- **能力层（核心门槛）**：实测带工具调用的完整 agent 回合——模型经 Ark 发出 `bash` tool_call，pi 执行并回传 `PI_TOOL_OK`，模型正确总结，`stopReason=stop`，exit=0。事件流新增 `tool_execution_start/update/end` 三类事件，`turn_end.toolResults` 含工具名与结果
+
+**结论**：pi + volcengine 模型可完整执行 SKILL 所需的"推理+工具调用"循环，迁移可行性门槛通过。
+§5 遗留项更新：~~volcengine provider 接入~~、~~thinking 档位映射~~ 已确认；剩余：失败路径 exit code、resume 语义、nudge 并发、容器拓扑。

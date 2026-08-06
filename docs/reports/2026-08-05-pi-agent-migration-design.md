@@ -714,4 +714,5 @@ for (const task of analyzingTasks) {
 3. **§9.2/S5 补充**：会话文件位于 `~/.pi/agent/sessions/<cwd编码>/<时间戳>_<session-id>.jsonl`（cwd 编码 = 工作目录的 `/`、`.` 替换为 `-`）；PiSessionInspector 以文件名后缀 `_<fullSessionKey>.jsonl` 匹配；**pi 必须以任务目录为 cwd 启动**。
 4. **§6.1 确认**：pi 确无 `--timeout` 参数，timeout 命令包裹方案成立。
 
-**仍未确认（S4/S11 前实测）**：失败路径 exit code/stderr 形态；`--session-id` resume 语义；volcengine 模型 provider 接入；nudge 并发同 session 冲突；thinking 档位映射；容器拓扑（单/双容器）。
+**仍未确认（S4/S11 前实测）**：失败路径 exit code/stderr 形态；`--session-id` resume 语义；nudge 并发同 session 冲突；容器拓扑（单/双容器）。
+**已补充确认（2026-08-06 晚，见 S0 报告 §6）**：volcengine provider 三层验证通过（models.json 已配置、tool-calling 经 Ark 往返成功、`--thinking high` 映射生效且 usage 含 reasoning tokens）。
