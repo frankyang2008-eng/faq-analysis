@@ -72,3 +72,25 @@ session → agent_start → turn_start
 
 **结论**：pi + volcengine 模型可完整执行 SKILL 所需的"推理+工具调用"循环，迁移可行性门槛通过。
 §5 遗留项更新：~~volcengine provider 接入~~、~~thinking 档位映射~~ 已确认；剩余：失败路径 exit code、resume 语义、nudge 并发、容器拓扑。
+
+## 7. 补充验证二（2026-08-06 夜）：失败路径 / resume / nudge 并发
+
+### 7.1 失败路径（⚠️ 修正 §2 映射表）
+- 错误 key（401）与无效模型（404）：**exit code 均为 0**，错误不体现在退出码
+- 错误表达：末条 assistant 消息 `stopReason: "error"` + `errorMessage: "401: {...}"/"404: {...}"`，`content: []`，`agent_end.willRetry: false`
+- `--offline` 仅禁启动期网络操作，模型调用不受影响（非失败场景）
+- **parseCliResult 成功判定修正**：`exit 0` 不足以为凭，须 `agent_end` 存在 **且** 末条 assistant `stopReason === 'stop'`（`error` ⇒ 失败，errorMessage 入 failReason）
+
+### 7.2 resume 语义（通过）
+- 复用已存在 `--session-id`：**同一 JSONL 文件追加**（5→9 行），不新建；模型正确续接上下文（准确回忆上轮命令）
+- `agent_end.messages` 仅含本次 run 的消息，历史以 JSONL 为准
+- 对 S8 的意义：retry/恢复可复用 sessionKey 续跑，无需新建
+
+### 7.3 nudge 并发（⚠️ 需重新设计 nudge）
+- 双进程并发同 session-id：**无锁报错、无文件损坏**（11 行全部 JSON 合法），两进程均 exit 0
+- 但**运行中的主进程看不到并发写入的消息**（上下文启动时已固定入内存）——并发调用无法实现"催促到达正在运行的 agent"
+- 副作用：transcript 交错写入（nudge turn 插入主 turn 的工具执行中间），resume 时可读但顺序混乱
+- **pi 引擎 nudge 重设计**：kill + resume 模式——SIGTERM 运行中 pi，以同 session-id + 催促消息重跑（resume 语义已验证可行）；或 pi 引擎直接放弃 nudge（依赖 timeout + auto-fail）
+
+### 7.4 容器拓扑（用户已定案）
+单容器打包：FAQ app + pi 同容器，supervisord 监督（仿现 v2 compose 模式）；卷挂载 tasks + ~/.pi；pi 为被 app spawn 的 CLI，无需独立监督项。

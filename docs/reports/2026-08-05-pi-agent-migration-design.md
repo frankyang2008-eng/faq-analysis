@@ -709,10 +709,14 @@ for (const task of analyzingTasks) {
 
 依据 `docs/reports/2026-08-06-pi-s0-verification.md`，以下修订优先于前文：
 
-1. **§6.2 作废重写**：pi `--mode json` 输出为 **NDJSON 事件流**（每行一个 JSON），非单 JSON。`parseCliResult` 须逐行解析：终态取 `agent_end` 事件（`willRetry:false` + exit 0 ⇒ ok）；`finalAssistantVisibleText` = 末条 assistant 消息 `content[]` 中 `type=text` 块拼接；sessionId 取首行 `session.id`（与 `--session-id` 精确相等）；`payloads` 无对应物，产物验证继续走 `checkOutput` 三文件契约。
+1. **§6.2 作废重写**：pi `--mode json` 输出为 **NDJSON 事件流**（每行一个 JSON），非单 JSON。`parseCliResult` 须逐行解析：终态取 `agent_end` 事件；**成功判定 = 末条 assistant 消息 `stopReason === 'stop'`（exit code 恒 0 不可凭，`stopReason:'error'`+`errorMessage` 即失败，见 §7.1）**；`finalAssistantVisibleText` = 末条 assistant 消息 `content[]` 中 `type=text` 块拼接；sessionId 取首行 `session.id`（与 `--session-id` 精确相等）；`payloads` 无对应物，产物验证继续走 `checkOutput` 三文件契约。
 2. **§12.2 作废**：pi 为 Bun 编译单文件二进制，源码仓 `out/` 含 linux-x64/arm64 预编译产物；Dockerfile 直接 `COPY`，无需容器内构建；基础镜像须 glibc 系；新增 `~/.pi` 卷挂载持久化会话。
 3. **§9.2/S5 补充**：会话文件位于 `~/.pi/agent/sessions/<cwd编码>/<时间戳>_<session-id>.jsonl`（cwd 编码 = 工作目录的 `/`、`.` 替换为 `-`）；PiSessionInspector 以文件名后缀 `_<fullSessionKey>.jsonl` 匹配；**pi 必须以任务目录为 cwd 启动**。
 4. **§6.1 确认**：pi 确无 `--timeout` 参数，timeout 命令包裹方案成立。
 
-**仍未确认（S4/S11 前实测）**：失败路径 exit code/stderr 形态；`--session-id` resume 语义；nudge 并发同 session 冲突；容器拓扑（单/双容器）。
+**未确认项全部闭环（2026-08-06 夜，见 S0 报告 §7）**：
+- 失败路径：exit code 恒 0，错误走 `stopReason:"error"`+`errorMessage`——§6.2 成功判定须以 stopReason 为准（覆盖前文 exit 0 表述）；
+- resume：同 JSONL 追加、上下文续接——S8 恢复/retry 可复用 sessionKey；
+- nudge：并发同 session 不损坏文件但运行中进程收不到消息——pi 引擎 nudge 改为 **kill+resume**（SIGTERM 后同 session-id 重跑）或放弃 nudge；
+- 容器拓扑定案：单容器（app+pi），supervisord 监督，卷挂载 tasks + ~/.pi。
 **已补充确认（2026-08-06 晚，见 S0 报告 §6）**：volcengine provider 三层验证通过（models.json 已配置、tool-calling 经 Ark 往返成功、`--thinking high` 映射生效且 usage 含 reasoning tokens）。
