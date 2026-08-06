@@ -1,82 +1,78 @@
-# pi agent 迁移——工作交接文档
+# pi agent 迁移——工作交接文档（v2）
 
-文档日期：2026-08-06
-分支：`skill-optimization`（ahead 2，未推送）
-状态：**设计阶段全部完成，实施未开始**
+文档日期：2026-08-06（夜更新）｜分支：`skill-optimization`（ahead 7，未推送）
+状态：**设计 + S0 前置验证全部完成，实施 S1-S11 未开始**
+v1 → v2 变化：S0 七项验证全部闭环，本文整合全部实测结论，下次会话可直接从 S1 开工。
 
 ## 1. 任务概览
 
-用 **pi agent** 作为 FAQ 分析平台的替代执行引擎（替换 OpenClaw Agent CLI）。已确认采用**方案 A：引擎抽象层**——`AgentEngine` + `SessionInspector` 双接口，`OpenClawEngine` / `PiEngine` 两套实现，策略模式贯穿任务全生命周期，引擎选择由 `config/agents.json` 的 `engine` 字段驱动。
+用 **pi agent** 替代 OpenClaw Agent CLI 作为 FAQ 分析执行引擎。方案 A 已定案：`AgentEngine` + `SessionInspector` 双接口、`OpenClawEngine`/`PiEngine` 双实现、策略模式贯穿任务全生命周期、`config/agents.json` 的 `engine` 字段驱动。
 
-架构决策已存入项目记忆 `project_pi-agent-migration-decision.md`。
+文档三件套（均已提交）：
+- 设计文档：`docs/reports/2026-08-05-pi-agent-migration-design.md`（706 行 15 章 + §16 S0 修订）
+- S0 验证报告：`docs/reports/2026-08-06-pi-s0-verification.md`（§1-7，全部实测数据）
+- 本文档：交接与快速恢复入口
 
-## 2. 已完成工作
+## 2. 已验证结论速查（实施时以此为准，细节见 S0 报告）
 
-### 2.1 设计文档（核心交付物）
-`docs/reports/2026-08-05-pi-agent-migration-design.md`（706 行，15 章）已完整落盘，**未提交、未推送**。
+| 主题 | 结论 |
+|---|---|
+| 输出格式 | **NDJSON 事件流**（每行一 JSON），非单 JSON。序列：`session→agent_start→turn_start→message_start/update/end→turn_end→agent_end→agent_settled`；工具调用另有 `tool_execution_start/update/end` |
+| 成功判定 | **末条 assistant 消息 `stopReason==='stop'`**。⚠️ exit code 恒 0 不可凭（401/404 也 exit 0）；失败 = `stopReason:'error'` + `errorMessage`（如 `"401: {...}"`），`content:[]`，`willRetry:false` |
+| 最终文本 | `agent_end.messages` 末条 assistant 的 `content[]` 中 `type=text` 块拼接（忽略 thinking 块） |
+| sessionId | 首行 `session.id`，与 `--session-id` 精确相等（无截断碰撞） |
+| 产物验证 | pi 无 `payloads` 对应物，继续走 `fileManager.checkOutput()` 三文件契约 |
+| 会话文件 | `~/.pi/agent/sessions/<cwd编码>/<ISO时间戳>_<session-id>.jsonl`；cwd 编码 = 工作目录的 `/`、`.` 替换为 `-`；首行与 stdout 首行同构；**pi 必须以任务目录为 cwd 启动** |
+| resume | 复用已存在 session-id = 同文件追加 + 上下文续接（实测准确回忆上轮）。retry/恢复可复用 sessionKey |
+| nudge | 并发同 session 不损坏文件，但**运行中进程收不到并发消息**（上下文启动时固定入内存）→ pi 引擎 nudge = **kill+resume**（SIGTERM 后同 session-id + 催促消息重跑）或放弃 nudge |
+| 超时 | pi 无 `--timeout` 参数，用 `timeout` 命令包裹（设计 §6.1 成立） |
+| 安装/容器化 | pi = Bun 编译单文件二进制；源码仓 `~/Desktop/work/dev_proj/pi/out/` 含 **linux-x64/arm64 预编译 ELF（glibc 动态链接，基础镜像须非 musl）**；Dockerfile 直接 COPY，无需容器内构建 |
+| provider | `~/.pi/agent/models.json` 已配 `volcengine-agent-plan`（Ark baseUrl、`api:openai-completions`、10 模型含 contextWindow/maxTokens/reasoning） |
+| tool-calling | 经 Ark 往返实测成功（模型发 `bash` tool_call → 执行 → 回传 → 正确总结，stopReason=stop） |
+| thinking | `thinkingLevelMap` 已定义：deepseek-v4-flash off/minimal/low/medium→无推理参数，high→"high"，max→"max"；`--thinking high` 实测 usage 含 reasoning tokens |
+| 拓扑 | **单容器**（FAQ app + pi），supervisord 监督（仿现 v2 compose）；卷挂载 tasks + `~/.pi`；pi 是被 app spawn 的 CLI，无需独立监督项 |
 
-### 2.2 设计文档经历 Fable 架构评审 → 13 项发现全部解决
-评审发现 13 项已全部在设计文档中修订落地，逐条追踪见文档 §15：
+## 3. 关键设计决策（评审 13 项 + S0 新增 3 项）
 
-| 编号 | 严重度 | 发现 | 解决方案 | 文档位置 |
-|------|--------|------|----------|----------|
-| C1 | 严重 | 接口签名 `determineTerminalState(taskId, meta)` 与实际 `decideTerminalState(outputCheck, ctx)` 不符 | 接口用 `(taskId, meta)`，OpenClawEngine 内部桥接 `fileManager.checkOutput(taskId)` → 委托现有函数 | §5.2 / §7 |
-| C2 | 严重 | `queueManager.on('dispatch')` 核心执行路径未处理 | 方案 A：新增 `taskDispatcher.js`，从 openclawRunner 提取监听器，避免循环依赖 | §5.5 |
-| C3 | 严重 | pi `--mode json` 输出格式未经验证 | 新增前置验证步骤 S0，`parseCliResult()` 接口方法 | §6.2 / §13 |
-| M1 | 主要 | `agent.js` 路由 `nudgeAgent`/`abortTask`/`_runningChildren` 耦合 | 新增 `childRegistry.js` + `buildNudgeCommand()` 引擎方法 | §5.4 / §5.6 |
-| M2 | 主要 | `session.js` 直接调 `openclaw sessions list` | pi 路径从 JSONL + meta.json 派生 | §9.2 |
-| M3 | 主要 | `startAnalyzingScan` 无条件扫描 analyzing 任务 | 引擎感知，pi 任务跳过扫描 | §10.1 |
-| M4 | 主要 | `configManager` 强制 agent 须在 openclaw.json 注册 | `engine === 'pi'` 时跳过注册检查 | §8.2 |
-| M5 | 主要 | `trigger.js` 命令预览端点耦合 openclaw CLI | 改为 `engine.buildCommand()` | §9.3 |
-| m1 | 次要 | `restoreClassifier` 列为 Tier 1 却要在 §10 改 | 移到 Tier 2，引擎感知恢复策略 | §3.2 / §10 |
-| m2 | 次要 | OpenViking `ov` 在 pi 上可用性存疑 | pi 不安装 `ov`，降级路径可接受 | §3.4 / §11 |
-| m3 | 次要 | sessionKey UUID 截断 8 字符碰撞风险 | 完整 sessionKey 匹配 JSONL 首行 | §6.5 / §8.4 |
-| m4 | 次要 | Dockerfile pi 包名可能错误 | S0 实测确认正确 npm 包名 | §12.2 |
-| m5 | 次要 | no-auto-fail 对 pi 是否合理 | **pi 引擎 auto-fail**（`status='failed'`），openclaw 保留 no-auto-fail——pi 无 Gateway，进程退出即终态 | §6.3 / §4 |
+评审定案（见设计文档 §15）：C1 接口签名 `(taskId,meta)` 内部桥接；C2 独立 `taskDispatcher.js` 承载 dispatch 监听防循环依赖；m5 **pi 引擎 auto-fail**（无 Gateway，进程退出即终态），openclaw 保留 no-auto-fail。
 
-### 2.3 三个关键设计决策（评审后确认）
-1. **C1**：接口签名 `(taskId, meta)`，OpenClawEngine 内部桥接，openclaw 现有 `decideTerminalState(outputCheck, ctx)` 零改动。
-2. **C2**：方案 A——独立 `taskDispatcher.js` 模块承载 `queueManager.on('dispatch')` 监听（避免 openclawRunner/engine 循环依赖）。
-3. **m5**：pi 引擎自动失败，openclaw 保留 no-auto-fail。理由：pi 无 Gateway 进程，CLI 退出即最终状态，无恢复语义。
+S0 新增定案：成功判定改 stopReason（§2）；nudge 改 kill+resume；单容器拓扑。
 
-## 3. 未完成工作（实施阶段，未开始）
+## 4. 未完成工作：实施 S1-S11（设计 §13，约 29h）
 
-按设计文档 §13 的实施步骤，共 11 步 + S0 前置验证。全部未开始。
+S0 已完成。按序实施，注意 S0 注入的修正点：
 
-**S0 强制前置**（约 1 小时，必须先做）：
-- 实测 pi `--mode json` 输出真实格式（确认 C3）
-- 确认 pi npm 包名 / 安装方式（确认 m4）
-- 确认 pi `--session-id` 与 JSONL 会话文件结构（确认 m2/m3）
+1. 接口骨架 `AgentEngine`/`SessionInspector` + 工厂
+2. 提取 `childRegistry.js` + `taskDispatcher.js`
+3. `OpenClawEngine` 薄包装（零侵入现有 openclawRunner/sqliteReader/sessionStore/trajectoryWatcher）
+4. `PiEngine.buildCommand()`（timeout 包裹 + cwd=任务目录）+ `parseCliResult()`（**NDJSON 逐行解析，stopReason 判定**）
+5. `PiSessionInspector`（**cwd 编码函数 + 文件名后缀 `_<fullSessionKey>.jsonl` 匹配**）
+6. `configManager` engine 字段 + pi 跳过 openclaw.json 注册检查
+7. meta.json 记录引擎 + 全量 sessionKey
+8. 路由层引擎感知（stream/session/agent/trigger）
+9. 重启恢复引擎感知（pi 任务跳过 analyzing 扫描；**resume 复用 sessionKey**）
+10. nudge 引擎方法（**kill+resume 模式**）
+11. SKILL.md 适配（exec→bash、OpenViking `ov` 降级）+ Dockerfile.pi（COPY 二进制 + glibc 镜像 + ~/.pi 卷）+ E2E
 
-**实施步骤（按序）**：
-1. 接口骨架：`AgentEngine` / `SessionInspector` + `agentEngine.js` 工厂
-2. `PiEngine.buildCommand()` + `parseCliResult()`
-3. `PiSessionInspector`（JSONL 读取）
-4. `OpenClawEngine` 适配（零侵入现有 openclawRunner/sqliteReader/sessionStore/trajectoryWatcher）
-5. `config/agents.json` 加 `engine` 字段 + `configManager` 跳过 pi 注册检查（M4）
-6. `meta.json` 记录引擎 + sessionKey 全量格式（m3）
-7. `taskDispatcher.js` 提取 dispatch 监听（C2）
-8. `childRegistry.js` + nudge/abort 引擎方法（M1）
-9. 路由层：`session.js`/`agent.js` 引擎感知（M2）、`trigger.js` 改 `buildCommand()`（M5）、`stream.js`（§9.1）
-10. 重启恢复：`restoreClassifier` 引擎感知 + `startAnalyzingScan` 跳过 pi（M3/m1）
-11. SKILL.md 适配 + 容器方案（Dockerfile pi 包名，m2/m4）
+## 5. 陷阱备忘（不实测发现不了）
 
-## 4. 关键风险
+- exit 0 ≠ 成功（§2）；`--offline` 不影响模型调用（非失败场景）
+- nudge 并发"成功"但无效（消息到不了运行中进程）
+- `agent_end.messages` 只含本次 run，历史以 JSONL 为准
+- JSONL 并发写入会交错（可读但乱序，resume 质量可接受）
+- pi 默认 provider=google，必须显式 `--provider volcengine-agent-plan`
 
-- **C3 是最大不确定点**：pi `--mode json` 输出格式全部设计围绕它展开，若与预期不符需返回 §6.2 返工。
-- **pi 无 Gateway**：所有会话恢复语义（metaToTerminal/startAnalyzingScan）需按"进程退出即终态"重新设计。
-- **SKILL.md 工具名差异**：openclaw 用 `exec`，pi 用 `bash`；R8 用 OpenViking `ov` 在 pi 上不可用，需降级。
-- **设计文档未提交**：当前 `skill-optimization` ahead 2，设计文档仍是 untracked，强烈建议先提交保存。
+## 6. 环境与测试资产
 
-## 5. 仓库当前状态
+- pi：`~/.local/bin/pi` → `~/Desktop/work/dev_proj/pi/out/darwin-arm64/pi`，v0.83.0
+- 测试会话（`~/.pi/agent/sessions/--private-tmp--/`）：`faq-s0-test-*`（基线）、`faq-s0-tooltest-1`（tool-calling+resume）、`faq-s0-fail-1/3`（401/404）、`faq-s0-nudge-1`（并发）
+- stdout 样本：`/tmp/pi-json-out.json`、`/tmp/pi-tool-out.json`、`/tmp/pi-fail1.json`、`/tmp/pi-nudge-*.json`
 
-```
-M  CLAUDE.md          （已修改，未提交）
-?? docs/reports/2026-08-05-pi-agent-migration-design.md   （设计文档，未提交）
-?? .codebuddy/        （无关新目录）
-?? graphify-out/      （无关新目录）
-```
+## 7. 仓库状态与其他待办
 
-## 6. 建议下一步
+- 本地 ahead 7 未推送：beta.5 会话适配 `0707397`、升级脚本回记 `f72321e`、pi 设计 `0a10de8`、S0 报告 `4a52eb9`、§16 `55fecc0`、provider 验证 `c650a86`、闭环 `3c5145e`。推送需用户确认
+- 非 pi 待办（独立于本迁移）：TAVILY_API_KEY 轮换与仓库清理；beta.3 镜像备份标签清理；thinking high 灰度（需先改 configManager 1800s 上限）；configManager `_syncToOpenclawJson` 只认 agents.list 的双源漂移修复；服务器 openclaw.json 7 项调优回记本地仓库
 
-**先提交设计文档**（保护已完成工作），再启动 S0 前置验证。S0 需要手工跑 pi CLI，约 1 小时。
+## 8. 下一步
+
+直接启动 S1（接口骨架）。所有前置不确定项已清零。
