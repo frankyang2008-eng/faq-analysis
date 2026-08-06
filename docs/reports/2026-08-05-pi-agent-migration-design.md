@@ -704,3 +704,14 @@ for (const task of analyzingTasks) {
 | m3 | Minor | sessionKey UUID 截断风险 | §6.5/§8.4: 完整 sessionKey 匹配 | ✅ 已解决 |
 | m4 | Minor | Dockerfile 包名错误 | §12.2: S0 验证正确包名 | ✅ 已解决 |
 | m5 | Minor | pi no-auto-fail 合理性 | §6.3/§4: pi auto-fail（`status='failed'`） | ✅ 已解决 |
+
+## 16. S0 实测修订（2026-08-06，覆盖前文相应假设）
+
+依据 `docs/reports/2026-08-06-pi-s0-verification.md`，以下修订优先于前文：
+
+1. **§6.2 作废重写**：pi `--mode json` 输出为 **NDJSON 事件流**（每行一个 JSON），非单 JSON。`parseCliResult` 须逐行解析：终态取 `agent_end` 事件（`willRetry:false` + exit 0 ⇒ ok）；`finalAssistantVisibleText` = 末条 assistant 消息 `content[]` 中 `type=text` 块拼接；sessionId 取首行 `session.id`（与 `--session-id` 精确相等）；`payloads` 无对应物，产物验证继续走 `checkOutput` 三文件契约。
+2. **§12.2 作废**：pi 为 Bun 编译单文件二进制，源码仓 `out/` 含 linux-x64/arm64 预编译产物；Dockerfile 直接 `COPY`，无需容器内构建；基础镜像须 glibc 系；新增 `~/.pi` 卷挂载持久化会话。
+3. **§9.2/S5 补充**：会话文件位于 `~/.pi/agent/sessions/<cwd编码>/<时间戳>_<session-id>.jsonl`（cwd 编码 = 工作目录的 `/`、`.` 替换为 `-`）；PiSessionInspector 以文件名后缀 `_<fullSessionKey>.jsonl` 匹配；**pi 必须以任务目录为 cwd 启动**。
+4. **§6.1 确认**：pi 确无 `--timeout` 参数，timeout 命令包裹方案成立。
+
+**仍未确认（S4/S11 前实测）**：失败路径 exit code/stderr 形态；`--session-id` resume 语义；volcengine 模型 provider 接入；nudge 并发同 session 冲突；thinking 档位映射；容器拓扑（单/双容器）。
