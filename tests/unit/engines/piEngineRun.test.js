@@ -92,10 +92,40 @@ describe('PiEngine.safeRunAnalysis', () => {
     // childRegistry 无注册进程 → 等待立即通过
     const ok = await engine.nudge('t-nudge', agentConfig, 'faq:t-nudge:k1', '请尽快产出文件');
     expect(ok).toBe(true);
-    expect(engine._executeRun).toHaveBeenCalledWith('t-nudge', 'pi-agent', agentConfig, 'faq:t-nudge:k1', '请尽快产出文件');
+    expect(engine._executeRun).toHaveBeenCalledWith('t-nudge', 'pi-agent', agentConfig, 'faq:t-nudge:k1', '请尽快产出文件', 1);
     expect(metaStore['t-nudge'].status).toBe('analyzing');
     expect(metaStore['t-nudge'].failReason).toBeNull();
     expect(metaStore['t-nudge'].failCategory).toBeNull();
     expect(queueManager.markRunning).toHaveBeenCalledWith('t-nudge', 'pi-agent');
+  });
+
+  test('nudge abort 复活防御：已 aborted 的任务不复活重跑', async () => {
+    metaStore['t-nx'] = { status: 'aborted' };
+    const engine = new PiEngine();
+    jest.spyOn(engine, '_executeRun').mockResolvedValue(undefined);
+    const agentConfig = { id: 'pi-agent', engine: 'pi', model: 'p/m', thinking: 'high', timeout: 60 };
+    const ok = await engine.nudge('t-nx', agentConfig, 'faq:t-nx:k1', '请尽快产出文件');
+    expect(ok).toBe(true);
+    expect(engine._executeRun).not.toHaveBeenCalled();
+    expect(queueManager.markRunning).not.toHaveBeenCalledWith('t-nx');
+    expect(metaStore['t-nx'].status).toBe('aborted');
+  });
+
+  test('_finalize 代际守卫：旧代际终态写入被拒（新 run 已拥有任务）', async () => {
+    metaStore['t-g'] = { status: 'analyzing' };
+    const engine = new PiEngine();
+    engine._runGen.set('t-g', 2);
+    await engine._finalize('t-g', 1, { status: 'failed', failReason: 'stale' }, 'fail');
+    expect(metaStore['t-g'].status).toBe('analyzing');
+    expect(queueManager.fail).not.toHaveBeenCalledWith('t-g');
+  });
+
+  test('_finalize aborted 跳过：aborted 终态不被 completed 覆盖', async () => {
+    metaStore['t-a'] = { status: 'aborted' };
+    const engine = new PiEngine();
+    const gen = engine._nextRunGen('t-a');
+    await engine._finalize('t-a', gen, { status: 'completed', failReason: null }, 'complete');
+    expect(metaStore['t-a'].status).toBe('aborted');
+    expect(queueManager.complete).not.toHaveBeenCalledWith('t-a');
   });
 });

@@ -20,6 +20,28 @@ const NUDGE_EXIT_WAIT_MAX_MS = 6000;
 class PiEngine {
   constructor() {
     this.name = 'pi';
+    // run 代际表：taskId → 当前 run 代数；旧 run 终态写入前校验代际，防被新 run 覆盖的任务误写
+    this._runGen = new Map();
+  }
+
+  // 为任务取下一个递增 run 代数（safeRunAnalysis / nudge resume 各取一代）
+  _nextRunGen(taskId) {
+    const gen = (this._runGen.get(taskId) || 0) + 1;
+    this._runGen.set(taskId, gen);
+    return gen;
+  }
+
+  // 统一终态写入口：先代际校验（新 run 已拥有任务则放弃），再保护 abort 终态，最后写 meta + 槽位动作
+  async _finalize(taskId, gen, patch, slotAction) {
+    if (this._runGen.get(taskId) !== gen) {
+      log.warn(`${LOG_PREFIX} _finalize: 任务 ${taskId} 代际 ${gen} 已被新 run 取代（当前 ${this._runGen.get(taskId)}），跳过终态写入`);
+      return;
+    }
+    // abort 路由已写入终态并释放槽位时不覆盖（路由拥有该终态）
+    const cur = await fileManager.getMeta(taskId);
+    if (cur && cur.status === 'aborted') return;
+    await fileManager.updateMeta(taskId, patch);
+    queueManager[slotAction](taskId);
   }
 
   _mapThinking(level) {
@@ -117,19 +139,21 @@ class PiEngine {
       });
       child.stderr.on('data', (d) => { log.warn(`${LOG_PREFIX} stderr: ${d.toString().slice(0, 300)}`); });
       child.on('error', (err) => {
-        childRegistry.unregister(taskId);
+        // 身份校验：仅当注册表仍是本进程才注销，避免旧进程回调误删新 run 的注册
+        if (childRegistry.get(taskId) === child) childRegistry.unregister(taskId);
         log.error(`${LOG_PREFIX} 子进程错误，任务 ${taskId}: ${err.message}`);
         resolve({ exitCode: -1, stdout });
       });
       child.on('close', (code) => {
-        childRegistry.unregister(taskId);
+        if (childRegistry.get(taskId) === child) childRegistry.unregister(taskId);
         resolve({ exitCode: code == null ? -1 : code, stdout });
       });
     });
   }
 
   // 单次执行流：buildCommand → spawn → parse → 产物校验 → 终态写入 + 槽位释放。safeRunAnalysis 与 nudge 复用。
-  async _executeRun(taskId, agentId, agentConfig, sessionKey, promptOverride) {
+  // gen 为本 run 代际：终态写入统一经 _finalize 校验，被新 run 取代或路由已 abort 时不写
+  async _executeRun(taskId, agentId, agentConfig, sessionKey, promptOverride, gen) {
     const startTime = Date.now();
     const built = this.buildCommand(agentConfig, taskId, sessionKey);
     // 催促/续跑场景：替换 prompt（args 末段）为催促消息
@@ -142,29 +166,23 @@ class PiEngine {
 
     // pi auto-fail（m5）：进程退出即终态，产物齐全优先尊重业务事实
     if (outputCheck.complete) {
-      await fileManager.updateMeta(taskId, {
+      await this._finalize(taskId, gen, {
         status: 'completed', completedAt: new Date().toISOString(), duration, failReason: null
-      });
-      queueManager.complete(taskId);
+      }, 'complete');
       return;
     }
-
-    // abort 路由已写入终态并释放槽位时不覆盖（路由拥有该终态）
-    const cur = await fileManager.getMeta(taskId);
-    if (cur && cur.status === 'aborted') return;
 
     let failCategory = 'pi-runtime-error';
     if (exitCode === 124) failCategory = 'cli-timeout-term';
     else if (!parsed.ok && parsed.stopReason === 'error') failCategory = 'pi-model-error';
-    await fileManager.updateMeta(taskId, {
+    await this._finalize(taskId, gen, {
       status: 'failed',
       completedAt: new Date().toISOString(),
       duration,
       runtimeFailed: true,
       failCategory,
       failReason: parsed.error || `pi 退出码 ${exitCode} 且产物不齐`
-    });
-    queueManager.fail(taskId);
+    }, 'fail');
   }
 
   async safeRunAnalysis(taskId, agentId) {
@@ -182,7 +200,8 @@ class PiEngine {
         failCategory: null
       });
 
-      await this._executeRun(taskId, agentId, agentConfig, sessionKey);
+      const gen = this._nextRunGen(taskId);
+      await this._executeRun(taskId, agentId, agentConfig, sessionKey, undefined, gen);
     } catch (err) {
       log.error(`${LOG_PREFIX} safeRunAnalysis 顶层异常，任务 ${taskId}:`, err);
       try {
@@ -208,6 +227,13 @@ class PiEngine {
       await new Promise((r) => setTimeout(r, NUDGE_EXIT_POLL_MS));
     }
 
+    // 复活前复查终态：等待窗口内被 abort 的任务不复活（路由拥有该终态）
+    const cur = await fileManager.getMeta(taskId);
+    if (cur && cur.status === 'aborted') {
+      log.info(`${LOG_PREFIX} nudge: 任务 ${taskId} 已被 abort，不复活重跑`);
+      return true;
+    }
+
     await fileManager.updateMeta(taskId, {
       status: 'analyzing',
       failReason: null,
@@ -215,7 +241,8 @@ class PiEngine {
     });
     queueManager.markRunning(taskId, agentConfig.id);
 
-    this._executeRun(taskId, agentConfig.id, agentConfig, sessionKey, message).catch(async (err) => {
+    const gen = this._nextRunGen(taskId);
+    this._executeRun(taskId, agentConfig.id, agentConfig, sessionKey, message, gen).catch(async (err) => {
       log.error(`${LOG_PREFIX} nudge 重跑异常，任务 ${taskId}:`, err);
       try {
         await fileManager.updateMeta(taskId, {
