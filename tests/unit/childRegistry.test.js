@@ -37,4 +37,17 @@ describe('childRegistry', () => {
     expect(childRegistry.listRunning()).toContain('t3');
     childRegistry.unregister('t3');
   });
+
+  test('abort 后 5s 进程未退出升级 SIGKILL', () => {
+    jest.useFakeTimers();
+    const c = new (require('events').EventEmitter)();
+    c.exitCode = null; c.signalCode = null;
+    c.kill = jest.fn();
+    childRegistry.register('t9', c);
+    childRegistry.abort('t9');
+    jest.advanceTimersByTime(5000);
+    expect(c.kill).toHaveBeenLastCalledWith('SIGKILL');
+    childRegistry.unregister('t9');
+    jest.useRealTimers();
+  });
 });
