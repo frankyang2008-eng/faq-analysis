@@ -10,6 +10,8 @@ class PiSessionInspector {
   constructor(baseDir) {
     this.baseDir = baseDir || process.env.PI_SESSIONS_DIR
       || path.join(os.homedir(), '.pi', 'agent', 'sessions');
+    // 会话转写缓存：path -> {size, mtimeMs, sessionId, events}，降低 SSE 轮询重复读盘成本
+    this._cache = new Map();
   }
 
   static encodeCwd(cwd) {
@@ -20,6 +22,18 @@ class PiSessionInspector {
     return path.join(this.baseDir, PiSessionInspector.encodeCwd(taskDir));
   }
 
+  // 只读头部 8KB 取首行，避免为校验首行全量加载大文件
+  _readFirstLine(filePath) {
+    const fd = fs.openSync(filePath, 'r');
+    try {
+      const buf = Buffer.alloc(8192);
+      const n = fs.readSync(fd, buf, 0, 8192, 0);
+      return buf.toString('utf8', 0, n).split('\n')[0];
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+
   async resolveSession(sessionKey, taskDir) {
     const dir = this._candidateDir(taskDir);
     let names = [];
@@ -28,13 +42,12 @@ class PiSessionInspector {
     for (const name of names) {
       if (!name.endsWith(suffix)) continue;
       const filePath = path.join(dir, name);
-      const first = fs.readFileSync(filePath, 'utf8').split('\n')[0];
       try {
-        const head = JSON.parse(first);
+        const head = JSON.parse(this._readFirstLine(filePath));
         if (head.type === 'session' && head.id === sessionKey) {
           return { found: true, sessionId: head.id, path: filePath };
         }
-      } catch (_) { /* 跳过坏文件 */ }
+      } catch (_) { /* ENOENT/EISDIR/坏 JSON 等均跳过该文件继续 */ }
     }
     return { found: false };
   }
@@ -42,11 +55,18 @@ class PiSessionInspector {
   async getTranscript(sessionKey, taskDir) {
     const r = await this.resolveSession(sessionKey, taskDir);
     if (!r.found) return { sessionId: null, events: [] };
+    let st;
+    try { st = fs.statSync(r.path); } catch (_) { return { sessionId: null, events: [] }; }
+    const cached = this._cache.get(r.path);
+    if (cached && cached.size === st.size && cached.mtimeMs === st.mtimeMs) {
+      return { sessionId: cached.sessionId, events: cached.events };
+    }
     const lines = fs.readFileSync(r.path, 'utf8').split('\n').filter((l) => l.trim());
     const events = [];
     for (const line of lines) {
       try { events.push(JSON.parse(line)); } catch (_) { /* 容错 */ }
     }
+    this._cache.set(r.path, { size: st.size, mtimeMs: st.mtimeMs, sessionId: r.sessionId, events });
     return { sessionId: r.sessionId, events };
   }
 }
