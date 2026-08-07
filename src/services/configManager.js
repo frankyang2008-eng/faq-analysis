@@ -45,6 +45,11 @@ function validateAgentConfig(agent) {
     errors.push(`Thinking must be one of: ${validThinking.join(', ')}`);
   }
 
+  const validEngines = ['openclaw', 'pi'];
+  if (agent.engine !== undefined && !validEngines.includes(agent.engine)) {
+    errors.push(`Engine must be one of: ${validEngines.join(', ')}`);
+  }
+
   return errors;
 }
 
@@ -184,6 +189,7 @@ async function _syncToOpenclawJson(agents) {
   }
   let touched = 0;
   for (const a of agents) {
+    if (a.engine === 'pi') continue; // pi agent 不在 openclaw.json 注册，无需同步
     const idx = oc.agents.list.findIndex(x => x.id === a.id);
     if (idx === -1) continue;
     const target = oc.agents.list[idx];
@@ -289,7 +295,7 @@ async function saveAgents(agents) {
   }
   const registered = _getRegisteredOpenClawAgentIds();
   if (registered !== null) {
-    const unknown = agents.map(a => a.id).filter(id => !registered.includes(id));
+    const unknown = agents.filter(a => a.engine !== 'pi').map(a => a.id).filter(id => !registered.includes(id));
     if (unknown.length > 0) {
       throw new Error(
         `Agent id 必须在 OpenClaw agents.list[] 中注册。未注册 id: ${unknown.join(', ')}。` +
@@ -339,7 +345,7 @@ async function addAgent(agent) {
     throw new Error(`Agent id "${agent.id}" 已存在`);
   }
   const registered = _getRegisteredOpenClawAgentIds();
-  if (registered !== null && !registered.includes(agent.id)) {
+  if (registered !== null && agent.engine !== 'pi' && !registered.includes(agent.id)) {
     throw new Error(
       `Agent id "${agent.id}" 未在 OpenClaw agents.list[] 中注册。` +
       `已注册 id: ${registered.join(', ') || '(空)'}。` +
