@@ -10,6 +10,7 @@
  *   - completed/failed/aborted       → skip（终态任务不重新分类，不动 meta）
  *   - queued                         → reenqueue（重新入队等待调度）
  *   - analyzing + 产物完整            → complete（标 completed）
+ *   - analyzing + pi 引擎 + 产物不齐  → fail（立即标 failed，不进复查：pi 无 Gateway 续跑）
  *   - analyzing + 产物不完整/无输出     → recheck（保持 analyzing + 写诊断字段 + 进复查队列）
  *
  * 复查机制（解决两个问题）：
@@ -30,8 +31,8 @@
  * @param {object} meta - fileManager.getMeta 返回的任务 meta
  * @param {object|null} outputCheck - fileManager.checkOutput 返回，仅 analyzing 状态需要
  * @param {object} [ctx] - { completedAt } 时间字段由调用方注入（纯函数不碰时间副作用）
- * @returns {{action:'skip'|'reenqueue'|'complete'|'recheck', patch:object, releaseSlot:'complete'|null}}
- *   releaseSlot: 编排层据此调 queueManager.complete 释放槽位；skip/reenqueue/recheck 不释放
+ * @returns {{action:'skip'|'reenqueue'|'complete'|'fail'|'recheck', patch:object, releaseSlot:'complete'|'fail'|null}}
+ *   releaseSlot: 编排层据此调 queueManager.complete/fail 释放槽位；skip/reenqueue/recheck 不释放
  *   （recheck 任务保持 analyzing 但不进 running Map，不占并发槽位，由复查机制最终释放）
  */
 function classifyTaskForRestore(meta, outputCheck, ctx = {}) {
@@ -53,6 +54,18 @@ function classifyTaskForRestore(meta, outputCheck, ctx = {}) {
       action: 'complete',
       patch: { status: 'completed', completedAt },
       releaseSlot: 'complete'
+    };
+  }
+
+  // pi 引擎：无 Gateway，进程随容器重启已死，立即判定（m1/M3）
+  if (meta.engine === 'pi') {
+    if (outputCheck && outputCheck.complete) {
+      return { action: 'complete', patch: { status: 'completed', completedAt }, releaseSlot: 'complete' };
+    }
+    return {
+      action: 'fail',
+      patch: { status: 'failed', failReason: 'pi 任务随容器重启终止且产物不齐', failCategory: 'restart-recovery', completedAt },
+      releaseSlot: 'fail'
     };
   }
 

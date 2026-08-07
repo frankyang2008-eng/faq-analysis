@@ -267,6 +267,10 @@ async function restoreQueue() {
         await fileManager.updateMeta(task.id, decision.patch);
         log.info(`[Server] 重启恢复: 任务 ${task.id} 已有完整输出，标记为 completed`);
         // 产物完整已标 completed，不再加入 analyzingTasks，避免占用并发槽位
+      } else if (decision.action === 'fail') {
+        // pi 引擎 immediate 判定：立即标 failed，不进复查队列（m1/M3）
+        await fileManager.updateMeta(task.id, decision.patch);
+        log.info(`[Server] 重启恢复: 任务 ${task.id} pi 引擎产物不齐，立即标记为 failed`);
       } else { // recheck：产物不齐，保持 analyzing + 写诊断字段，进复查队列（不占并发槽位）
         await fileManager.updateMeta(task.id, decision.patch);
         const hasOutput = outputCheck && outputCheck.hasOutput;
@@ -311,6 +315,7 @@ function startAnalyzingScan() {
 
       for (const task of analyzingTasks) {
         try {
+          if (task.engine === 'pi') continue; // pi 无延迟落盘/续跑场景，跳过扫描（M3）
           const output = await fileManager.checkOutput(task.id);
           if (output.complete) {
             await fileManager.updateMeta(task.id, {
