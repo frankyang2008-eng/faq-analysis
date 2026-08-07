@@ -113,24 +113,35 @@ router.get('/:taskId/stream', validateTaskId, async (req, res) => {
       let sent = 0;
       let piClosed = false;
       let piTimer = null;
-      req.on('close', () => {
-        piClosed = true;
-        if (piTimer) clearTimeout(piTimer);
-      });
       const poll = async () => {
         if (piClosed) return;
-        const { sessionId, events } = await inspector.getTranscript(meta.sessionKey, taskDir);
-        if (sessionId && sent === 0) sendEvent('subscribed', { sessionId, source: 'pi-jsonl' });
-        for (const evt of events.slice(sent)) sendEvent('trajectory', evt);
-        sent = events.length;
-        const fresh = await fileManager.getMeta(taskId);
-        if (fresh && (fresh.status === 'completed' || fresh.status === 'failed' || fresh.status === 'aborted')) {
-          sendEvent('terminal', { status: fresh.status });
-          return res.end();
+        try {
+          const { sessionId, events } = await inspector.getTranscript(meta.sessionKey, taskDir);
+          if (sessionId && sent === 0) sendEvent('subscribed', { sessionId, source: 'pi-jsonl' });
+          for (const evt of events.slice(sent)) sendEvent('trajectory', evt);
+          sent = events.length;
+          const fresh = await fileManager.getMeta(taskId);
+          if (fresh && (fresh.status === 'completed' || fresh.status === 'failed' || fresh.status === 'aborted')) {
+            sendEvent('terminal', { status: fresh.status });
+            return res.end();
+          }
+        } catch (e) {
+          log.warn({ taskId, err: e.message }, 'pi transcript 轮询失败，稍后重试');
         }
-        piTimer = setTimeout(poll, POLL_INTERVAL_MS);
+        if (!piClosed) piTimer = setTimeout(poll, POLL_INTERVAL_MS);
       };
-      return poll().catch((err) => { log.error('pi stream error:', err); res.end(); });
+      poll();
+
+      const piHeartbeat = setInterval(() => {
+        try { res.write(': heartbeat\n\n'); } catch (_) { /* ignore */ }
+      }, 15000);
+
+      req.on('close', () => {
+        piClosed = true;
+        clearInterval(piHeartbeat);
+        if (piTimer) clearTimeout(piTimer);
+      });
+      return;
     }
 
     const agentId = meta.agentId || 'faq-analysis-v2';

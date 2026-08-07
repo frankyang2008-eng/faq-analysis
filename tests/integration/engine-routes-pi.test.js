@@ -137,4 +137,37 @@ describe('T8 路由层引擎感知（pi 分支）', () => {
       PiSessionInspector.prototype.getTranscript = origGetTranscript;
     }
   });
+
+  test('SSE stream：首轮 getTranscript reject 不崩站，后续轮询事件与 terminal 仍送达', async () => {
+    const taskId = `task-${today}-043`;
+    createTask(taskId, { status: 'completed', engine: 'pi', sessionKey: 'sk-pi-stream' });
+
+    // 首轮抛错（模拟转写文件轮转/截断/坏读），之后正常返回
+    let calls = 0;
+    PiSessionInspector.prototype.getTranscript = async () => {
+      calls += 1;
+      if (calls === 1) throw new Error('simulated jsonl truncated read');
+      return { sessionId: 'sid-pi-stream', events: [{ type: 'message', role: 'assistant', n: 1 }] };
+    };
+    const exitSpy = jest.spyOn(process, 'exit').mockImplementation(() => {});
+
+    try {
+      const res = await request(app)
+        .get(`/api/tasks/${taskId}/stream`)
+        .set('x-api-key', 'test-api-key-12345');
+
+      // 首轮 reject 被逐轮 try/catch 吞掉并重试：第二轮事件与终态仍到达
+      expect(res.status).toBe(200);
+      expect(res.text).toContain('event: subscribed');
+      expect(res.text).toContain('event: trajectory');
+      expect(res.text).toContain('event: terminal');
+      expect(res.text).toContain('"status":"completed"');
+      expect(calls).toBeGreaterThanOrEqual(2);
+      // unhandledRejection 会触发 process.exit(1)——此处必须未被调用
+      expect(exitSpy).not.toHaveBeenCalled();
+    } finally {
+      exitSpy.mockRestore();
+      PiSessionInspector.prototype.getTranscript = origGetTranscript;
+    }
+  });
 });
