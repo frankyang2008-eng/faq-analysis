@@ -129,16 +129,16 @@ describe('P1-8 abortTask killOk 字段（精准报告 kill 失败）', () => {
     openclawRunner = require('../../src/services/openclawRunner');
   });
 
-  test('未找到运行中子进程时 killOk=true（无害场景）', () => {
+  test('未找到运行中子进程时返回 false（无害场景）', () => {
+    // T2 重构后 abortTask 委托 childRegistry.abort：无子进程 → false
     const result = openclawRunner.abortTask('task-19990101-nonexistent');
-    expect(result.aborted).toBe(false);
-    expect(result.killOk).toBe(true);
-    expect(result.reason).toContain('未找到');
+    expect(result).toBe(false);
   });
 
-  test('源码包含 ESRCH 区分逻辑', () => {
+  test('ESRCH 区分逻辑位于共享 childRegistry 模块', () => {
+    // T2 重构后 kill 失败分类逻辑从 openclawRunner.js 移入 childRegistry.js
     const src = fs.readFileSync(
-      path.join(__dirname, '../../src/services/openclawRunner.js'),
+      path.join(__dirname, '../../src/services/childRegistry.js'),
       'utf-8'
     );
     // 验证关键判断逻辑存在

@@ -21,9 +21,9 @@ const LOG_PREFIX = '[OpenClawRunner]';
 // 设计为旁路只读：只读 openclaw-agent.sqlite 的 runtime 事件，不影响 OpenClaw 行为
 const ENABLE_TRAJECTORY_WATCHER = process.env.ENABLE_TRAJECTORY_WATCHER !== 'false';
 
-// 子进程注册表：taskId → { child, sessionKey, agentId, startedAt }
+// 子进程注册表：统一收敛到共享模块 childRegistry（taskId → ChildProcess）
 // 用途：用户主动取消任务时定位并 SIGTERM 对应子进程
-const _runningChildren = new Map();
+const childRegistry = require('./childRegistry');
 
 /**
  * 统一封装：所有 openclaw CLI 调用
@@ -228,7 +228,7 @@ function cleanupWatcher(watcherHandle, watcherStartPoll) {
 }
 
 /**
- * 用 spawn 启动 CLI 子进程，并把 child 实例注册到 _runningChildren
+ * 用 spawn 启动 CLI 子进程，并把 child 实例注册到共享 childRegistry
  * 这样 abortTask(taskId) 才能通过 SIGTERM 真正终止子进程（需求 #2）
  *
  * @returns {Promise<{stdout, stderr, userAborted}>}
@@ -242,13 +242,7 @@ function runCliAndRegister({ cmd, args, taskId, agentId, sessionKey }) {
     let bufferOverflow = false;
 
     const child = spawn(cmd, args, { encoding: 'utf-8' });
-    _runningChildren.set(taskId, {
-      child,
-      sessionKey,
-      agentId,
-      startedAt: Date.now(),
-      userAborted: false
-    });
+    childRegistry.register(taskId, child);
 
     child.stdout && child.stdout.on('data', (chunk) => {
       if (bufferOverflow) return;
@@ -262,14 +256,15 @@ function runCliAndRegister({ cmd, args, taskId, agentId, sessionKey }) {
     });
 
     child.on('error', (err) => {
-      _runningChildren.delete(taskId);
+      childRegistry.unregister(taskId);
       reject(err);
     });
 
     child.on('close', (code, signal) => {
-      const entry = _runningChildren.get(taskId);
-      const wasUserAborted = entry && entry.userAborted;
-      _runningChildren.delete(taskId);
+      // childRegistry 只存 ChildProcess：child.killed 为 true 当且仅当本进程
+      // 对该 child 调过 kill()（唯一来源是 childRegistry.abort），据此识别用户主动取消
+      const wasUserAborted = !!child.killed;
+      childRegistry.unregister(taskId);
       if (wasUserAborted) {
         // 用户主动取消：返回 userAborted 标志，runAnalysis 不当错误处理
         resolve({ stdout, stderr, userAborted: true });
@@ -293,65 +288,22 @@ function runCliAndRegister({ cmd, args, taskId, agentId, sessionKey }) {
 /**
  * 用户主动取消任务（需求 #2）
  * 真正向 OpenClaw CLI 子进程发 SIGTERM；上层 abort 路由调用此函数
+ * 委托共享 childRegistry：SIGTERM（5s 后升级 SIGKILL）由其统一处理
  *
  * @param {string} taskId
- * @returns {{aborted: boolean, reason: string}}
- *   aborted=true: 找到子进程并已发送 SIGTERM
- *   aborted=false: 没找到子进程（可能已结束或 abort 接口被多次点击）
+ * @returns {boolean}
+ *   true: 找到子进程并已发送 SIGTERM
+ *   false: 没找到子进程（可能已结束或 abort 接口被多次点击）
  */
 function abortTask(taskId) {
-  const entry = _runningChildren.get(taskId);
-  if (!entry) {
-    // 进程已不存在（任务已结束或重复点击）—— 是常见无害场景
-    return { aborted: false, reason: '未找到运行中的子进程（可能已结束）', killOk: true };
-  }
-  try {
-    entry.userAborted = true;
-    entry.child.kill('SIGTERM');
-    log.info(`${LOG_PREFIX} 任务 ${taskId}: 已发送 SIGTERM 到子进程 PID=${entry.child.pid}`);
-    // 5 秒后若仍未退出，发 SIGKILL
-    setTimeout(() => {
-      if (_runningChildren.has(taskId)) {
-        try {
-          entry.child.kill('SIGKILL');
-          log.warn(`${LOG_PREFIX} 任务 ${taskId}: SIGTERM 后 5s 仍存活，已发送 SIGKILL`);
-        } catch (_) {}
-      }
-    }, 5000);
-    return { aborted: true, reason: 'SIGTERM 已发送', killOk: true };
-  } catch (e) {
-    // P1 修复：精准区分 kill 失败原因
-    // ESRCH = 进程已不存在（无害）；其它（EPERM 等）= 真实失败，可能孤儿进程
-    const isHarmless = e.code === 'ESRCH';
-    log[isHarmless ? 'info' : 'error'](
-      `${LOG_PREFIX} 任务 ${taskId}: kill 失败 (code=${e.code}): ${e.message}` +
-        (isHarmless ? '（进程已不存在，无害）' : '（可能孤儿进程，需排查）')
-    );
-    return {
-      aborted: false,
-      reason: `kill 失败: ${e.message}`,
-      killOk: isHarmless,
-      errorCode: e.code || null
-    };
-  }
+  return childRegistry.abort(taskId);
 }
 
 /**
  * 暴露给路由：查询当前正在运行的任务列表（调试 + 健康检查用）
  */
 function listRunningTasks() {
-  const out = [];
-  for (const [taskId, entry] of _runningChildren.entries()) {
-    out.push({
-      taskId,
-      sessionKey: entry.sessionKey,
-      agentId: entry.agentId,
-      pid: entry.child.pid,
-      startedAt: new Date(entry.startedAt).toISOString(),
-      elapsedSec: Math.round((Date.now() - entry.startedAt) / 1000)
-    });
-  }
-  return out;
+  return childRegistry.listRunning();
 }
 
 /**
@@ -405,7 +357,7 @@ function buildCommand(taskId, agentConfig, sessionKey) {
 
   // 需求 #5：移除外层 timeout 命令包裹（之前会强制 SIGTERM/SIGKILL 并标 status=failed）
   // 现在只依赖 OpenClaw CLI 自己的 --timeout 参数（agent 会在超时时优雅返回 status=error）
-  // 用户主动取消改由 abortTask() 通过 _runningChildren 注册表 SIGTERM
+  // 用户主动取消改由 abortTask() 通过共享 childRegistry SIGTERM
   return { cmd: 'openclaw', args: openclawArgs };
 }
 
@@ -929,15 +881,6 @@ function safeRunAnalysis(taskId, agentId) {
     try { queueManager.fail(taskId); } catch (_) { /* ignore */ }
   });
 }
-
-// 监听队列调度事件，自动执行分析任务
-queueManager.on('dispatch', (tasks) => {
-  for (const { taskId, agentId } of tasks) {
-    queueManager.markRunning(taskId, agentId);
-    // P1 修复：使用 safeRunAnalysis 替代裸 runAnalysis，避免 unhandledRejection
-    safeRunAnalysis(taskId, agentId);
-  }
-});
 
 module.exports = {
   runAnalysis,

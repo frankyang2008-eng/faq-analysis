@@ -360,9 +360,9 @@ describe('OpenClawRunner', () => {
   describe('abortTask()', () => {
     test('returns not found when no child running', () => {
       openclawRunner = require('../../src/services/openclawRunner');
+      // T2 重构后委托 childRegistry.abort：无运行中子进程时返回 false（未找到）
       const result = openclawRunner.abortTask('non-existent-task');
-      expect(result.aborted).toBe(false);
-      expect(result.reason).toContain('未找到');
+      expect(result).toBe(false);
     });
   });
 
