@@ -12,11 +12,12 @@ function initDispatcher() {
   initialized = true;
   queueManager.on('dispatch', (tasks) => {
     for (const { taskId, agentId } of tasks) {
+      // 同步占位，避免 await getMeta 窗口内新任务突破并发上限
+      queueManager.markRunning(taskId, agentId);
       Promise.resolve()
         .then(async () => {
           const meta = await fileManager.getMeta(taskId);
           const engine = getEngine(meta && meta.engine ? meta.engine : 'openclaw');
-          queueManager.markRunning(taskId, agentId);
           engine.safeRunAnalysis(taskId, agentId);
         })
         .catch((err) => {
