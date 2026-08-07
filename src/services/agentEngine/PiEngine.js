@@ -11,6 +11,11 @@ const log = require('../../utils/logger').createLogger('piEngine');
 
 const LOG_PREFIX = '[PiEngine]';
 const PI_SUPPORTED_THINKING = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+// stdout 累积上限（与 openclawRunner 的 50MB maxBuffer 对齐），超限后停止追加
+const MAX_STDOUT_BYTES = 50 * 1024 * 1024;
+// nudge 等待旧进程真实退出的轮询参数
+const NUDGE_EXIT_POLL_MS = 100;
+const NUDGE_EXIT_WAIT_MAX_MS = 6000;
 
 class PiEngine {
   constructor() {
@@ -99,7 +104,17 @@ class PiEngine {
         return resolve({ exitCode: -1, stdout: '' });
       }
       childRegistry.register(taskId, child);
-      child.stdout.on('data', (d) => { stdout += d.toString(); });
+      let stdoutCapped = false;
+      child.stdout.on('data', (d) => {
+        if (stdout.length >= MAX_STDOUT_BYTES) {
+          if (!stdoutCapped) {
+            stdoutCapped = true;
+            log.warn(`${LOG_PREFIX} stdout 超过 ${MAX_STDOUT_BYTES} 字节上限，停止追加，任务 ${taskId}`);
+          }
+          return;
+        }
+        stdout += d.toString();
+      });
       child.stderr.on('data', (d) => { log.warn(`${LOG_PREFIX} stderr: ${d.toString().slice(0, 300)}`); });
       child.on('error', (err) => {
         childRegistry.unregister(taskId);
@@ -113,8 +128,46 @@ class PiEngine {
     });
   }
 
-  async safeRunAnalysis(taskId, agentId) {
+  // 单次执行流：buildCommand → spawn → parse → 产物校验 → 终态写入 + 槽位释放。safeRunAnalysis 与 nudge 复用。
+  async _executeRun(taskId, agentId, agentConfig, sessionKey, promptOverride) {
     const startTime = Date.now();
+    const built = this.buildCommand(agentConfig, taskId, sessionKey);
+    // 催促/续跑场景：替换 prompt（args 末段）为催促消息
+    if (promptOverride) built.args[built.args.length - 1] = promptOverride;
+    log.info(`${LOG_PREFIX} 执行命令 (agent=${agentId}): ${built.cmd} ${built.args.join(' ').slice(0, 200)}...`);
+    const { exitCode, stdout } = await this._spawnPi(built, taskId);
+    const parsed = this.parseCliResult(stdout);
+    const duration = Math.round((Date.now() - startTime) / 1000);
+    const outputCheck = await fileManager.checkOutput(taskId);
+
+    // pi auto-fail（m5）：进程退出即终态，产物齐全优先尊重业务事实
+    if (outputCheck.complete) {
+      await fileManager.updateMeta(taskId, {
+        status: 'completed', completedAt: new Date().toISOString(), duration, failReason: null
+      });
+      queueManager.complete(taskId);
+      return;
+    }
+
+    // abort 路由已写入终态并释放槽位时不覆盖（路由拥有该终态）
+    const cur = await fileManager.getMeta(taskId);
+    if (cur && cur.status === 'aborted') return;
+
+    let failCategory = 'pi-runtime-error';
+    if (exitCode === 124) failCategory = 'cli-timeout-term';
+    else if (!parsed.ok && parsed.stopReason === 'error') failCategory = 'pi-model-error';
+    await fileManager.updateMeta(taskId, {
+      status: 'failed',
+      completedAt: new Date().toISOString(),
+      duration,
+      runtimeFailed: true,
+      failCategory,
+      failReason: parsed.error || `pi 退出码 ${exitCode} 且产物不齐`
+    });
+    queueManager.fail(taskId);
+  }
+
+  async safeRunAnalysis(taskId, agentId) {
     try {
       const agentConfig = configManager.getAgent(agentId);
       const sessionKey = `faq:${taskId}:${Date.now()}-${require('crypto').randomUUID().slice(0, 8)}`;
@@ -129,33 +182,7 @@ class PiEngine {
         failCategory: null
       });
 
-      const built = this.buildCommand(agentConfig, taskId, sessionKey);
-      log.info(`${LOG_PREFIX} 执行命令: ${built.cmd} ${built.args.join(' ').slice(0, 200)}...`);
-      const { exitCode, stdout } = await this._spawnPi(built, taskId);
-      const parsed = this.parseCliResult(stdout);
-      const duration = Math.round((Date.now() - startTime) / 1000);
-      const outputCheck = await fileManager.checkOutput(taskId);
-
-      // pi auto-fail（m5）：进程退出即终态，产物齐全优先尊重业务事实
-      if (outputCheck.complete) {
-        await fileManager.updateMeta(taskId, {
-          status: 'completed', completedAt: new Date().toISOString(), duration, failReason: null
-        });
-        queueManager.complete(taskId);
-        return;
-      }
-      let failCategory = 'pi-runtime-error';
-      if (exitCode === 124) failCategory = 'cli-timeout-term';
-      else if (!parsed.ok && /模型错误|401|404/.test(parsed.error || '')) failCategory = 'pi-model-error';
-      await fileManager.updateMeta(taskId, {
-        status: 'failed',
-        completedAt: new Date().toISOString(),
-        duration,
-        runtimeFailed: true,
-        failCategory,
-        failReason: parsed.error || `pi 退出码 ${exitCode} 且产物不齐`
-      });
-      queueManager.fail(taskId);
+      await this._executeRun(taskId, agentId, agentConfig, sessionKey);
     } catch (err) {
       log.error(`${LOG_PREFIX} safeRunAnalysis 顶层异常，任务 ${taskId}:`, err);
       try {
@@ -168,14 +195,36 @@ class PiEngine {
     }
   }
 
-  // S0 定案：kill+resume。先 SIGTERM 运行中进程，再以同 session-id + 催促消息重跑（resume 续接上下文）
+  // S0 定案：kill+resume。SIGTERM 旧进程并轮询等待其真实退出，再以同 session-id + 催促消息重跑（resume 续接上下文），由新 _executeRun 接管终态
   async nudge(taskId, agentConfig, sessionKey, message) {
     childRegistry.abort(taskId);
-    await new Promise((r) => setTimeout(r, 500));
-    const built = this.buildCommand(agentConfig, taskId, sessionKey);
-    // 替换 prompt 为催促消息：重建 args 的最后一段
-    built.args[built.args.length - 1] = message;
-    this._spawnPi(built, taskId);
+    // 等待旧进程真实退出（close 时才 unregister），避免新旧两个 pi 进程并发共用同一 session
+    const waitStart = Date.now();
+    while (childRegistry.get(taskId) !== undefined) {
+      if (Date.now() - waitStart >= NUDGE_EXIT_WAIT_MAX_MS) {
+        log.warn(`${LOG_PREFIX} nudge: 任务 ${taskId} 旧进程等待 ${NUDGE_EXIT_WAIT_MAX_MS}ms 仍未退出，继续重跑`);
+        break;
+      }
+      await new Promise((r) => setTimeout(r, NUDGE_EXIT_POLL_MS));
+    }
+
+    await fileManager.updateMeta(taskId, {
+      status: 'analyzing',
+      failReason: null,
+      failCategory: null
+    });
+    queueManager.markRunning(taskId, agentConfig.id);
+
+    this._executeRun(taskId, agentConfig.id, agentConfig, sessionKey, message).catch(async (err) => {
+      log.error(`${LOG_PREFIX} nudge 重跑异常，任务 ${taskId}:`, err);
+      try {
+        await fileManager.updateMeta(taskId, {
+          status: 'failed', runtimeFailed: true, failCategory: 'system-fatal',
+          failReason: 'PiEngine nudge 重跑异常: ' + ((err && err.message) || 'unknown')
+        });
+      } catch (_) { /* ignore */ }
+      try { queueManager.fail(taskId); } catch (_) { /* ignore */ }
+    });
     return true;
   }
 }

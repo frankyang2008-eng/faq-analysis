@@ -15,6 +15,7 @@ jest.mock('../../../src/services/fileManager', () => ({
 const queueManager = require('../../../src/services/queueManager');
 jest.spyOn(queueManager, 'complete').mockImplementation(() => {});
 jest.spyOn(queueManager, 'fail').mockImplementation(() => {});
+jest.spyOn(queueManager, 'markRunning').mockImplementation(() => {});
 
 const PiEngine = require('../../../src/services/agentEngine/PiEngine');
 
@@ -57,5 +58,44 @@ describe('PiEngine.safeRunAnalysis', () => {
     await engine.safeRunAnalysis('t-to', 'pi-agent');
     expect(metaStore['t-to'].status).toBe('failed');
     expect(metaStore['t-to'].failCategory).toBe('cli-timeout-term');
+  });
+
+  test('exit=1 但产物齐全：仍标 completed（产物齐全优先）', async () => {
+    mockOutputComplete = true;
+    metaStore['t-ex1'] = { status: 'queued' };
+    const engine = new PiEngine();
+    jest.spyOn(engine, '_spawnPi').mockImplementation(async () => ({ exitCode: 1, stdout: '' }));
+    await engine.safeRunAnalysis('t-ex1', 'pi-agent');
+    expect(metaStore['t-ex1'].status).toBe('completed');
+    expect(queueManager.complete).toHaveBeenCalledWith('t-ex1');
+  });
+
+  test('abort 不覆盖：运行中路由已标 aborted 时失败路径不写 meta', async () => {
+    mockOutputComplete = false;
+    metaStore['t-ab'] = { status: 'queued' };
+    const engine = new PiEngine();
+    jest.spyOn(engine, '_spawnPi').mockImplementation(async () => {
+      // 模拟 abort 路由并发写入终态
+      metaStore['t-ab'].status = 'aborted';
+      return { exitCode: -1, stdout: '' };
+    });
+    await engine.safeRunAnalysis('t-ab', 'pi-agent');
+    expect(metaStore['t-ab'].status).toBe('aborted');
+    expect(queueManager.fail).not.toHaveBeenCalledWith('t-ab');
+  });
+
+  test('nudge：等旧进程退出后置 analyzing 并以催促消息 fire-and-forget 重跑', async () => {
+    metaStore['t-nudge'] = { status: 'analyzing', failReason: 'old', failCategory: 'old' };
+    const engine = new PiEngine();
+    jest.spyOn(engine, '_executeRun').mockResolvedValue(undefined);
+    const agentConfig = { id: 'pi-agent', engine: 'pi', model: 'p/m', thinking: 'high', timeout: 60 };
+    // childRegistry 无注册进程 → 等待立即通过
+    const ok = await engine.nudge('t-nudge', agentConfig, 'faq:t-nudge:k1', '请尽快产出文件');
+    expect(ok).toBe(true);
+    expect(engine._executeRun).toHaveBeenCalledWith('t-nudge', 'pi-agent', agentConfig, 'faq:t-nudge:k1', '请尽快产出文件');
+    expect(metaStore['t-nudge'].status).toBe('analyzing');
+    expect(metaStore['t-nudge'].failReason).toBeNull();
+    expect(metaStore['t-nudge'].failCategory).toBeNull();
+    expect(queueManager.markRunning).toHaveBeenCalledWith('t-nudge', 'pi-agent');
   });
 });
