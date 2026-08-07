@@ -53,6 +53,19 @@ describe('PiEngine.parseCliResult', () => {
   test('空输出：ok=false', () => {
     expect(engine.parseCliResult('').ok).toBe(false);
   });
+
+  test('messages 非数组：不抛错且 ok=false', () => {
+    expect(engine.parseCliResult(ndjson([{ type: 'session', id: 's' }, { type: 'agent_end', messages: null }])).ok).toBe(false);
+  });
+
+  test('content 非数组：不抛错且 finalText 为空串', () => {
+    const r = engine.parseCliResult(ndjson([
+      { type: 'session', id: 's' },
+      { type: 'agent_end', messages: [{ role: 'assistant', stopReason: 'stop', content: 'str' }] }
+    ]));
+    expect(r.ok).toBe(true);
+    expect(r.finalText).toBe('');
+  });
 });
 
 describe('PiEngine.buildCommand', () => {
@@ -80,6 +93,10 @@ describe('PiEngine.buildCommand', () => {
     );
     const i = args.indexOf('--thinking');
     expect(args[i + 1]).toBe('high');
+  });
+
+  test('model 无 "/" 抛错', () => {
+    expect(() => engine.buildCommand({ id: 'a', model: 'noprovider', timeout: 60 }, 't3', 'k')).toThrow(/model 配置非法/);
   });
 });
 
