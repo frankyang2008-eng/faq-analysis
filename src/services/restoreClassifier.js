@@ -58,10 +58,8 @@ function classifyTaskForRestore(meta, outputCheck, ctx = {}) {
   }
 
   // pi 引擎：无 Gateway，进程随容器重启已死，立即判定（m1/M3）
+  // （产物齐全的情况已在上方 complete 分支返回，此处必为产物不齐）
   if (meta.engine === 'pi') {
-    if (outputCheck && outputCheck.complete) {
-      return { action: 'complete', patch: { status: 'completed', completedAt }, releaseSlot: 'complete' };
-    }
     return {
       action: 'fail',
       patch: { status: 'failed', failReason: 'pi 任务随容器重启终止且产物不齐', failCategory: 'restart-recovery', completedAt },
