@@ -6,6 +6,7 @@ const fileManager = require('../../services/fileManager');
 const { validateTaskId } = require('../../middleware/validate');
 const sqliteReader = require('../../services/sqliteReader');
 const sessionStore = require('../../services/sessionStore');
+const { getEngine } = require('../../services/agentEngine');
 const log = require('../../utils/logger').createLogger('tasks:stream');
 
 const router = express.Router();
@@ -104,6 +105,33 @@ router.get('/:taskId/stream', validateTaskId, async (req, res) => {
     };
 
     sendEvent('connected', { taskId, sessionKey: meta.sessionKey, status: meta.status });
+
+    // pi 引擎不走 SQLite：直接轮询 pi jsonl 转写文件增量推送
+    if ((meta.engine || 'openclaw') === 'pi') {
+      const inspector = getEngine('pi').getSessionInspector();
+      const taskDir = fileManager.getTaskDir(taskId);
+      let sent = 0;
+      let piClosed = false;
+      let piTimer = null;
+      req.on('close', () => {
+        piClosed = true;
+        if (piTimer) clearTimeout(piTimer);
+      });
+      const poll = async () => {
+        if (piClosed) return;
+        const { sessionId, events } = await inspector.getTranscript(meta.sessionKey, taskDir);
+        if (sessionId && sent === 0) sendEvent('subscribed', { sessionId, source: 'pi-jsonl' });
+        for (const evt of events.slice(sent)) sendEvent('trajectory', evt);
+        sent = events.length;
+        const fresh = await fileManager.getMeta(taskId);
+        if (fresh && (fresh.status === 'completed' || fresh.status === 'failed' || fresh.status === 'aborted')) {
+          sendEvent('terminal', { status: fresh.status });
+          return res.end();
+        }
+        piTimer = setTimeout(poll, POLL_INTERVAL_MS);
+      };
+      return poll().catch((err) => { log.error('pi stream error:', err); res.end(); });
+    }
 
     const agentId = meta.agentId || 'faq-analysis-v2';
     const dbPath = sessionStore.resolveDbPath(agentId);

@@ -3,7 +3,9 @@
 const express = require('express');
 const fileManager = require('../../services/fileManager');
 const { validateTaskId } = require('../../middleware/validate');
-const { nudgeAgent, abortTask } = require('../../services/openclawRunner');
+const { getEngine } = require('../../services/agentEngine');
+const childRegistry = require('../../services/childRegistry');
+const configManager = require('../../services/configManager');
 const queueManager = require('../../services/queueManager');
 const log = require('../../utils/logger').createLogger('tasks:agent');
 
@@ -22,7 +24,9 @@ router.post('/:taskId/nudge', validateTaskId, async (req, res) => {
       return res.status(400).json({ error: '催促消息不能为空' });
     }
 
-    await nudgeAgent(taskId, { id: meta.agentId, model: meta.model, thinking: 'high' }, message.trim(), meta.sessionKey);
+    const engine = getEngine(meta.engine || 'openclaw');
+    const agentCfg = configManager.getAgent(meta.agentId) || { id: meta.agentId, model: meta.model, thinking: 'high' };
+    await engine.nudge(taskId, agentCfg, meta.sessionKey, message.trim());
     res.json({ success: true, message: '催促消息已发送' });
   } catch (err) {
     log.error('Nudge error:', err);
@@ -39,12 +43,22 @@ router.post('/:taskId/abort', validateTaskId, async (req, res) => {
       return res.status(400).json({ error: `任务状态为 ${meta.status}，无需放弃` });
     }
 
-    let killResult = { aborted: false, reason: '未运行', killOk: true };
+    // T2 后 childRegistry.abort 返回 boolean：true=SIGTERM 已发出；false=无子进程或进程已不存在（均无害）；
+    // 非 ESRCH 的 kill 失败会抛出带 killOk=false 的错误（可能孤儿进程）
+    let aborted = false;
+    let killDetail = '未运行';
+    let killOk = true;
+    let killErrorCode = null;
     try {
-      killResult = abortTask(taskId);
+      aborted = childRegistry.abort(taskId);
+      if (aborted) killDetail = 'SIGTERM 已发送';
     } catch (e) {
-      log.warn(`[abort] abortTask 失败（已忽略，继续标记状态）: ${e.message}`);
-      killResult = { aborted: false, reason: e.message, killOk: false };
+      log.warn(`[abort] childRegistry.abort 失败（已忽略，继续标记状态）: ${e.message}`);
+      killDetail = e.message;
+      if (e.killOk === false) {
+        killOk = false;
+        killErrorCode = e.code || null;
+      }
     }
 
     await fileManager.updateMeta(taskId, {
@@ -52,11 +66,11 @@ router.post('/:taskId/abort', validateTaskId, async (req, res) => {
       failReason: '用户主动放弃任务',
       failCategory: 'user-aborted',
       completedAt: new Date().toISOString(),
-      childKilled: killResult.aborted,
-      childKillReason: killResult.reason,
+      childKilled: aborted,
+      childKillReason: killDetail,
       // P1 修复：把 kill 是否真的成功记录到 meta，便于后续排障
-      childKillOk: killResult.killOk !== false,
-      childKillErrorCode: killResult.errorCode || null
+      childKillOk: killOk,
+      childKillErrorCode: killErrorCode
     });
 
     try {
@@ -69,22 +83,22 @@ router.post('/:taskId/abort', validateTaskId, async (req, res) => {
 
     // P1 修复：kill 真正失败（非 ESRCH）时返回 409，让前端可显式提示
     // "已标记 aborted，但子进程未确认终止，可能存在孤儿进程"
-    if (killResult.killOk === false) {
+    if (killOk === false) {
       return res.status(409).json({
         success: false,
         warning: 'task marked aborted but kill signal not confirmed (possible orphan process)',
         taskId,
         childKilled: false,
-        detail: killResult.reason,
-        errorCode: killResult.errorCode || null
+        detail: killDetail,
+        errorCode: killErrorCode
       });
     }
 
     res.json({
       success: true,
       message: '任务已放弃',
-      childKilled: killResult.aborted,
-      detail: killResult.reason
+      childKilled: aborted,
+      detail: killDetail
     });
   } catch (err) {
     log.error('Abort task error:', err);
@@ -106,12 +120,9 @@ router.post('/:taskId/messages', validateTaskId, async (req, res) => {
     }
 
     const thinking = meta.thinking || 'medium';
-    await nudgeAgent(
-      taskId,
-      { id: meta.agentId, model: meta.model, thinking },
-      message.trim(),
-      meta.sessionKey
-    );
+    const engine = getEngine(meta.engine || 'openclaw');
+    const agentCfg = configManager.getAgent(meta.agentId) || { id: meta.agentId, model: meta.model, thinking };
+    await engine.nudge(taskId, agentCfg, meta.sessionKey, message.trim());
     res.json({ success: true, message: '消息已发送' });
   } catch (err) {
     log.error('Send message error:', err);

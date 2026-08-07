@@ -2,7 +2,7 @@ const express = require('express');
 const fs = require('fs');
 const path = require('path');
 const fileManager = require('../services/fileManager');
-const openclawRunner = require('../services/openclawRunner');
+const { getEngine } = require('../services/agentEngine');
 const log = require('../utils/logger').createLogger('trigger');
 const configManager = require('../services/configManager');
 const queueManager = require('../services/queueManager');
@@ -100,7 +100,8 @@ router.get('/:taskId/message', validateTaskId, async (req, res) => {
     if (!meta) return res.status(404).json({ error: '任务不存在' });
 
     const agent = configManager.getDefaultAgent();
-    const { cmd, args } = openclawRunner.buildCommand(req.params.taskId, agent);
+    const engine = getEngine(agent && agent.engine ? agent.engine : 'openclaw');
+    const { cmd, args } = engine.buildCommand(agent, req.params.taskId, meta.sessionKey || 'preview');
     const commandPreview = cmd + ' ' + args.join(' ');
 
     res.json({ success: true, command: commandPreview });

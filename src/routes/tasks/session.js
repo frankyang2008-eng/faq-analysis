@@ -4,6 +4,7 @@ const express = require('express');
 const fileManager = require('../../services/fileManager');
 const { validateTaskId } = require('../../middleware/validate');
 const { openclawExec } = require('../../services/openclawRunner');
+const { getEngine } = require('../../services/agentEngine');
 const { parseOpenclawSessionOutput, normalizeSession } = require('./helpers');
 const log = require('../../utils/logger').createLogger('tasks:session');
 
@@ -34,6 +35,14 @@ router.get('/:taskId/agent-info', validateTaskId, async (req, res) => {
       failReason: meta.failReason || null,
       terminalError: meta.terminalError || null
     };
+
+    // pi 引擎不调 openclaw CLI：直接读 pi jsonl 转写返回会话信息
+    if ((meta.engine || 'openclaw') === 'pi') {
+      const inspector = getEngine('pi').getSessionInspector();
+      const taskDir = fileManager.getTaskDir(taskId);
+      const { sessionId, events } = await inspector.getTranscript(meta.sessionKey, taskDir);
+      return res.json({ success: true, engine: 'pi', sessionId, messages: events });
+    }
 
     try {
       const { stdout } = await openclawExec([
