@@ -407,10 +407,10 @@ if (require.main === module) {
   app.listen(config.port, async () => {
     log.info(`FAQ Upload Platform running on port ${config.port}`);
     log.info(`Data directory: ${config.dataDir}`);
+    // 引擎中立分发：必须在 restoreQueue 之前注册，确保重启重派的 dispatch 有消费者
+    initDispatcher();
     // await 确保队列恢复完成后才接受业务请求，避免启动期竞态
     await restoreQueue();
-    // 引擎中立分发：dispatch 事件按 meta.engine 路由
-    initDispatcher();
     // 启动定期扫描：检测 analyzing 任务的产物是否已齐全（OpenClaw 续跑等场景）
     startAnalyzingScan();
   });
