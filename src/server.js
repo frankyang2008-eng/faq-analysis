@@ -7,6 +7,7 @@ const { apiKeyAuth, assertApiKeyConfigured } = require('./middleware/auth');
 const queueManager = require('./services/queueManager');
 const fileManager = require('./services/fileManager');
 const { classifyTaskForRestore, decideRecheckResult } = require('./services/restoreClassifier');
+const { initDispatcher } = require('./services/taskDispatcher');
 const log = require('./utils/logger').createLogger('server');
 
 const app = express();
@@ -408,6 +409,8 @@ if (require.main === module) {
     log.info(`Data directory: ${config.dataDir}`);
     // await 确保队列恢复完成后才接受业务请求，避免启动期竞态
     await restoreQueue();
+    // 引擎中立分发：dispatch 事件按 meta.engine 路由
+    initDispatcher();
     // 启动定期扫描：检测 analyzing 任务的产物是否已齐全（OpenClaw 续跑等场景）
     startAnalyzingScan();
   });
