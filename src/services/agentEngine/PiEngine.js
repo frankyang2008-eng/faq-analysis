@@ -86,6 +86,98 @@ class PiEngine {
   getSessionInspector() {
     return new PiSessionInspector();
   }
+
+  // spawn pi 子进程并收集输出；返回 { exitCode, stdout }。单独成方法便于单测 mock。
+  _spawnPi({ cmd, args, options }, taskId) {
+    return new Promise((resolve) => {
+      let stdout = '';
+      let child;
+      try {
+        child = spawn(cmd, args, { ...options, env: process.env });
+      } catch (err) {
+        log.error(`${LOG_PREFIX} spawn 失败，任务 ${taskId}: ${err.message}`);
+        return resolve({ exitCode: -1, stdout: '' });
+      }
+      childRegistry.register(taskId, child);
+      child.stdout.on('data', (d) => { stdout += d.toString(); });
+      child.stderr.on('data', (d) => { log.warn(`${LOG_PREFIX} stderr: ${d.toString().slice(0, 300)}`); });
+      child.on('error', (err) => {
+        childRegistry.unregister(taskId);
+        log.error(`${LOG_PREFIX} 子进程错误，任务 ${taskId}: ${err.message}`);
+        resolve({ exitCode: -1, stdout });
+      });
+      child.on('close', (code) => {
+        childRegistry.unregister(taskId);
+        resolve({ exitCode: code == null ? -1 : code, stdout });
+      });
+    });
+  }
+
+  async safeRunAnalysis(taskId, agentId) {
+    const startTime = Date.now();
+    try {
+      const agentConfig = configManager.getAgent(agentId);
+      const sessionKey = `faq:${taskId}:${Date.now()}-${require('crypto').randomUUID().slice(0, 8)}`;
+      await fileManager.updateMeta(taskId, {
+        status: 'analyzing',
+        triggeredAt: new Date().toISOString(),
+        agentId,
+        model: agentConfig.model,
+        engine: 'pi',
+        sessionKey,
+        failReason: null,
+        failCategory: null
+      });
+
+      const built = this.buildCommand(agentConfig, taskId, sessionKey);
+      log.info(`${LOG_PREFIX} 执行命令: ${built.cmd} ${built.args.join(' ').slice(0, 200)}...`);
+      const { exitCode, stdout } = await this._spawnPi(built, taskId);
+      const parsed = this.parseCliResult(stdout);
+      const duration = Math.round((Date.now() - startTime) / 1000);
+      const outputCheck = await fileManager.checkOutput(taskId);
+
+      // pi auto-fail（m5）：进程退出即终态，产物齐全优先尊重业务事实
+      if (outputCheck.complete) {
+        await fileManager.updateMeta(taskId, {
+          status: 'completed', completedAt: new Date().toISOString(), duration, failReason: null
+        });
+        queueManager.complete(taskId);
+        return;
+      }
+      let failCategory = 'pi-runtime-error';
+      if (exitCode === 124) failCategory = 'cli-timeout-term';
+      else if (!parsed.ok && /模型错误|401|404/.test(parsed.error || '')) failCategory = 'pi-model-error';
+      await fileManager.updateMeta(taskId, {
+        status: 'failed',
+        completedAt: new Date().toISOString(),
+        duration,
+        runtimeFailed: true,
+        failCategory,
+        failReason: parsed.error || `pi 退出码 ${exitCode} 且产物不齐`
+      });
+      queueManager.fail(taskId);
+    } catch (err) {
+      log.error(`${LOG_PREFIX} safeRunAnalysis 顶层异常，任务 ${taskId}:`, err);
+      try {
+        await fileManager.updateMeta(taskId, {
+          status: 'failed', runtimeFailed: true, failCategory: 'system-fatal',
+          failReason: 'PiEngine 顶层异常: ' + ((err && err.message) || 'unknown')
+        });
+      } catch (_) { /* ignore */ }
+      try { queueManager.fail(taskId); } catch (_) { /* ignore */ }
+    }
+  }
+
+  // S0 定案：kill+resume。先 SIGTERM 运行中进程，再以同 session-id + 催促消息重跑（resume 续接上下文）
+  async nudge(taskId, agentConfig, sessionKey, message) {
+    childRegistry.abort(taskId);
+    await new Promise((r) => setTimeout(r, 500));
+    const built = this.buildCommand(agentConfig, taskId, sessionKey);
+    // 替换 prompt 为催促消息：重建 args 的最后一段
+    built.args[built.args.length - 1] = message;
+    this._spawnPi(built, taskId);
+    return true;
+  }
 }
 
 module.exports = PiEngine;
