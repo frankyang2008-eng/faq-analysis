@@ -116,6 +116,29 @@ describe('T8 路由层引擎感知（pi 分支）', () => {
     }
   });
 
+  test('trajectory：meta.engine=pi 时返回 pi 转写 events（不走 openclaw sqlite）', async () => {
+    const taskId = `task-${today}-043`;
+    createTask(taskId, { status: 'analyzing', engine: 'pi', sessionKey: 'sk-pi-traj' });
+
+    const fakeEvents = [{ type: 'session', id: 'sid-pi-traj' }, { type: 'message', role: 'assistant' }];
+    PiSessionInspector.prototype.getTranscript = async () => ({ sessionId: 'sid-pi-traj', events: fakeEvents });
+
+    try {
+      const res = await request(app)
+        .get(`/api/tasks/${taskId}/trajectory`)
+        .set('x-api-key', 'test-api-key-12345');
+
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.engine).toBe('pi');
+      expect(res.body.sessionId).toBe('sid-pi-traj');
+      expect(res.body.eventCount).toBe(2);
+      expect(res.body.events).toEqual(fakeEvents);
+    } finally {
+      PiSessionInspector.prototype.getTranscript = origGetTranscript;
+    }
+  });
+
   test('session 信息：meta.engine=pi 时返回 pi 转写 messages（不调 openclaw CLI）', async () => {
     const taskId = `task-${today}-042`;
     createTask(taskId, { status: 'analyzing', engine: 'pi', sessionKey: 'sk-pi-1' });

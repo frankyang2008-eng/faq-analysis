@@ -226,6 +226,28 @@ router.get('/:taskId/trajectory', validateTaskId, async (req, res) => {
       return res.status(400).json({ error: '任务尚未触发分析（无 sessionKey），无 trajectory' });
     }
 
+    // pi 引擎：不走 openclaw sqlite 会话库，直接读 pi JSONL 转写
+    if ((meta.engine || 'openclaw') === 'pi') {
+      const inspector = getEngine('pi').getSessionInspector();
+      const taskDir = fileManager.getTaskDir(taskId);
+      const { sessionId, events } = await inspector.getTranscript(meta.sessionKey, taskDir);
+      const full = req.query && req.query.full === '1';
+      const limit = parseInt(req.query && req.query.limit) || (full ? Infinity : 500);
+      const tail = events.length > limit ? events.slice(-limit) : events;
+      return res.json({
+        success: true,
+        taskId,
+        sessionKey: meta.sessionKey,
+        sessionId,
+        engine: 'pi',
+        eventCount: events.length,
+        returnedCount: tail.length,
+        truncated: events.length > tail.length,
+        events: tail,
+        ...(events.length === 0 ? { message: '会话库尚未生成（agent 可能仍在初始化）' } : {})
+      });
+    }
+
     const agentId = meta.agentId || 'faq-analysis-v2';
     const dbPath = sessionStore.resolveDbPath(agentId);
     const fullSessionKey = `agent:${agentId}:${meta.sessionKey}`;
