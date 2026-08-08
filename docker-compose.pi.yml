@@ -1,0 +1,15 @@
+services:
+  faq-pi:
+    build:
+      context: .
+      dockerfile: Dockerfile.pi
+    ports:
+      - "127.0.0.1:33991:3000"
+    environment:
+      - API_KEY=${API_KEY}
+      - PI_SESSIONS_DIR=/home/node/.pi/agent/sessions
+    volumes:
+      - ./data/tasks:/app/data/tasks
+      - pi-home:/home/node/.pi
+volumes:
+  pi-home:

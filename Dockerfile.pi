@@ -1,0 +1,30 @@
+# Dockerfile.pi —— 单容器：FAQ app + pi CLI（S0 定案拓扑）
+FROM node:20-bookworm-slim
+
+# pi 为 glibc 动态链接 ELF（S0 验证），bookworm 满足；musl(alpine) 不可用
+# 构建前须将 pi linux-x64 二进制暂存到构建上下文 pi/out/linux-x64/pi
+COPY pi/out/linux-x64/pi /usr/local/bin/pi
+RUN chmod +x /usr/local/bin/pi
+
+WORKDIR /app
+COPY package*.json ./
+RUN npm ci --omit=dev
+COPY src ./src
+COPY public ./public
+COPY config ./config
+COPY skills ./skills
+
+# supervisord 监督 faq-web（pi 为被 spawn 的 CLI，无需监督项）
+RUN apt-get update && apt-get install -y --no-install-recommends supervisor python3 \
+    && rm -rf /var/lib/apt/lists/*
+COPY deploy/supervisord.pi.conf /etc/supervisor/supervisord.conf
+
+ENV HOME=/home/node
+RUN useradd -m node || true
+# 卷挂载点：/app/data/tasks（任务）、/home/node/.pi（pi 会话）
+# 预建并 chown 给 node：命名卷首次挂载若目录不存在会以 root 创建，node 无法写
+RUN mkdir -p /app/data/tasks /home/node/.pi && chown -R node:node /app/data /home/node/.pi
+VOLUME ["/app/data/tasks", "/home/node/.pi"]
+
+EXPOSE 3000
+CMD ["supervisord", "-c", "/etc/supervisor/supervisord.conf"]
