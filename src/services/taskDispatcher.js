@@ -2,6 +2,7 @@
 
 const queueManager = require('./queueManager');
 const fileManager = require('./fileManager');
+const configManager = require('./configManager');
 const { getEngine } = require('./agentEngine');
 const log = require('../utils/logger').createLogger('taskDispatcher');
 
@@ -17,7 +18,11 @@ function initDispatcher() {
       Promise.resolve()
         .then(async () => {
           const meta = await fileManager.getMeta(taskId);
-          const engine = getEngine(meta && meta.engine ? meta.engine : 'openclaw');
+          // 引擎解析链：meta.engine（运行时写入，续跑/nudge 保持原引擎）
+          // → agent 配置 engine（首跑时 meta 尚无该字段）→ 缺省 openclaw
+          const agentConfig = configManager.getAgent(agentId);
+          const engineName = (meta && meta.engine) || (agentConfig && agentConfig.engine) || 'openclaw';
+          const engine = getEngine(engineName);
           engine.safeRunAnalysis(taskId, agentId);
         })
         .catch((err) => {
