@@ -120,7 +120,8 @@ class PiEngine {
       let stdout = '';
       let child;
       try {
-        child = spawn(cmd, args, { ...options, env: process.env });
+        // stdin 必须 ignore：常开管道会让 pi 挂起等待输入（实测零输出、无会话文件）
+        child = spawn(cmd, args, { ...options, env: process.env, stdin: 'ignore' });
       } catch (err) {
         log.error(`${LOG_PREFIX} spawn 失败，任务 ${taskId}: ${err.message}`);
         return resolve({ exitCode: -1, stdout: '' });
