@@ -1,6 +1,8 @@
 'use strict';
 
 const path = require('path');
+const fs = require('fs');
+const os = require('os');
 const { spawn } = require('child_process');
 const fileManager = require('../fileManager');
 const configManager = require('../configManager');
@@ -115,39 +117,57 @@ class PiEngine {
   }
 
   // spawn pi 子进程并收集输出；返回 { exitCode, stdout }。单独成方法便于单测 mock。
+  // stdout 走临时文件而非管道：容器实测 pi(Bun) 在 fd1 为管道时零输出且永不退出，
+  // 改为文件 fd 后立即恢复正常；stderr 管道实测可用，保持管道便于实时记日志。
   _spawnPi({ cmd, args, options }, taskId) {
     return new Promise((resolve) => {
-      let stdout = '';
+      const stdoutFile = path.join(os.tmpdir(), `pi-stdout-${taskId}-${Date.now()}.ndjson`);
+      let stdoutFd = null;
       let child;
       try {
-        // stdin 必须 ignore：常开管道会让 pi 挂起等待输入（实测零输出、无会话文件）
-        child = spawn(cmd, args, { ...options, env: process.env, stdin: 'ignore' });
+        stdoutFd = fs.openSync(stdoutFile, 'w');
+        // stdin 必须 ignore：常开管道会让 pi 挂起等待输入
+        child = spawn(cmd, args, {
+          ...options,
+          env: process.env,
+          stdio: ['ignore', stdoutFd, 'pipe']
+        });
       } catch (err) {
+        if (stdoutFd !== null) try { fs.closeSync(stdoutFd); } catch (_) { /* ignore */ }
+        try { fs.unlinkSync(stdoutFile); } catch (_) { /* ignore */ }
         log.error(`${LOG_PREFIX} spawn 失败，任务 ${taskId}: ${err.message}`);
         return resolve({ exitCode: -1, stdout: '' });
       }
       childRegistry.register(taskId, child);
-      let stdoutCapped = false;
-      child.stdout.on('data', (d) => {
-        if (stdout.length >= MAX_STDOUT_BYTES) {
-          if (!stdoutCapped) {
-            stdoutCapped = true;
-            log.warn(`${LOG_PREFIX} stdout 超过 ${MAX_STDOUT_BYTES} 字节上限，停止追加，任务 ${taskId}`);
-          }
-          return;
-        }
-        stdout += d.toString();
-      });
       child.stderr.on('data', (d) => { log.warn(`${LOG_PREFIX} stderr: ${d.toString().slice(0, 300)}`); });
-      child.on('error', (err) => {
-        // 身份校验：仅当注册表仍是本进程才注销，避免旧进程回调误删新 run 的注册
+
+      // 退出后读回 stdout 文件并清理；超上限只读前 MAX_STDOUT_BYTES
+      const collectAndResolve = (exitCode) => {
         if (childRegistry.get(taskId) === child) childRegistry.unregister(taskId);
+        let stdout = '';
+        try {
+          const size = fs.statSync(stdoutFile).size;
+          if (size > MAX_STDOUT_BYTES) {
+            log.warn(`${LOG_PREFIX} stdout 文件超过 ${MAX_STDOUT_BYTES} 字节上限，仅读取头部，任务 ${taskId}`);
+          }
+          const buf = Buffer.alloc(Math.min(size, MAX_STDOUT_BYTES));
+          const fd = fs.openSync(stdoutFile, 'r');
+          try { fs.readSync(fd, buf, 0, buf.length, 0); } finally { fs.closeSync(fd); }
+          stdout = buf.toString();
+        } catch (err) {
+          log.warn(`${LOG_PREFIX} 读取 stdout 文件失败，任务 ${taskId}: ${err.message}`);
+        }
+        try { fs.closeSync(stdoutFd); } catch (_) { /* ignore */ }
+        try { fs.unlinkSync(stdoutFile); } catch (_) { /* ignore */ }
+        resolve({ exitCode, stdout });
+      };
+
+      child.on('error', (err) => {
         log.error(`${LOG_PREFIX} 子进程错误，任务 ${taskId}: ${err.message}`);
-        resolve({ exitCode: -1, stdout });
+        collectAndResolve(-1);
       });
       child.on('close', (code) => {
-        if (childRegistry.get(taskId) === child) childRegistry.unregister(taskId);
-        resolve({ exitCode: code == null ? -1 : code, stdout });
+        collectAndResolve(code == null ? -1 : code);
       });
     });
   }
