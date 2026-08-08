@@ -1,5 +1,5 @@
 # Dockerfile.pi —— 单容器：FAQ app + pi CLI（S0 定案拓扑）
-FROM node:20-bookworm-slim
+FROM node:24-bookworm-slim
 
 # pi 为 glibc 动态链接 ELF（S0 验证），bookworm 满足；musl(alpine) 不可用
 # 构建前须将 pi linux-x64 二进制暂存到构建上下文 pi/out/linux-x64/pi

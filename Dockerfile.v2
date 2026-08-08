@@ -11,7 +11,7 @@ ARG NPM_REGISTRY=https://registry.npmmirror.com
 ARG DEBIAN_MIRROR=https://mirrors.tuna.tsinghua.edu.cn
 # 默认值 = 当前生产版本（不带参数 build = 当前版本上的修订，非升级）
 # 升级流程：先在 docker-compose.v2.yml 的 build.args 显式改版本，验证后再同步此默认值
-ARG OPENCLAW_VERSION=2026.7.2-beta.2
+ARG OPENCLAW_VERSION=2026.7.1-2
 
 # ============================================
 # 阶段 1：构建 OpenClaw 依赖
