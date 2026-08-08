@@ -10,6 +10,7 @@ services:
       - PI_SESSIONS_DIR=/home/node/.pi/agent/sessions
     volumes:
       - ./data/tasks:/app/data/tasks
+      - ./config:/app/config
       - pi-home:/home/node/.pi
 volumes:
   pi-home:

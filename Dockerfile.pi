@@ -1,21 +1,32 @@
 # Dockerfile.pi —— 单容器：FAQ app + pi CLI（S0 定案拓扑）
-FROM node:24-bookworm-slim
+# ---- 镜像源配置（与 Dockerfile.v2 对齐，国内网络可达）----
+ARG NODE_IMAGE_REGISTRY=docker.m.daocloud.io/library/
+ARG NPM_REGISTRY=https://registry.npmmirror.com
+
+FROM ${NODE_IMAGE_REGISTRY}node:24-bookworm-slim
+
+ARG NPM_REGISTRY
 
 # pi 为 glibc 动态链接 ELF（S0 验证），bookworm 满足；musl(alpine) 不可用
-# 构建前须将 pi linux-x64 二进制暂存到构建上下文 pi/out/linux-x64/pi
-COPY pi/out/linux-x64/pi /usr/local/bin/pi
-RUN chmod +x /usr/local/bin/pi
+# 构建前须将对应架构的 pi 发行目录暂存到构建上下文 pi/out/linux-<arch>/
+# （本机 OrbStack arm64 → linux-arm64；x64 服务器 → linux-x64）
+# 注意：必须整目录拷贝——pi 运行依赖同目录伴随资源（theme/、assets/、wasm 等），
+# 单拷二进制会 ENOENT（/usr/local/bin/theme/dark.json）
+ARG TARGETARCH
+COPY pi/out/linux-${TARGETARCH}/ /opt/pi/
+RUN chmod +x /opt/pi/pi && ln -sf /opt/pi/pi /usr/local/bin/pi
 
 WORKDIR /app
 COPY package*.json ./
-RUN npm ci --omit=dev
+RUN npm config set registry "${NPM_REGISTRY}" && npm ci --omit=dev
 COPY src ./src
 COPY public ./public
 COPY config ./config
 COPY skills ./skills
 
 # supervisord 监督 faq-web（pi 为被 spawn 的 CLI，无需监督项）
-RUN apt-get update && apt-get install -y --no-install-recommends supervisor python3 \
+# 直接走默认 debian 源（本机构建环境可直连；slim 无 ca-certificates，https 镜像源会握手失败）
+RUN apt-get update && apt-get install -y --no-install-recommends supervisor python3 ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 COPY deploy/supervisord.pi.conf /etc/supervisor/supervisord.conf
 
