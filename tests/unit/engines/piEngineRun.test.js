@@ -35,6 +35,19 @@ describe('PiEngine.safeRunAnalysis', () => {
     expect(queueManager.complete).toHaveBeenCalledWith('t-ok');
   });
 
+  test('生成的 sessionKey 符合 pi session-id 字符集（实测 pi 拒绝冒号）', async () => {
+    mockOutputComplete = true;
+    metaStore['t-key'] = { status: 'queued' };
+    const engine = new PiEngine();
+    jest.spyOn(engine, '_spawnPi').mockImplementation(async () => ({
+      exitCode: 0,
+      stdout: JSON.stringify({ type: 'session', id: 'sid-key' }) + '\n' +
+        JSON.stringify({ type: 'agent_end', willRetry: false, messages: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'ok' }] }] }) + '\n'
+    }));
+    await engine.safeRunAnalysis('t-key', 'pi-agent');
+    expect(metaStore['t-key'].sessionKey).toMatch(/^[A-Za-z0-9][A-Za-z0-9._-]*[A-Za-z0-9]$/);
+  });
+
   test('失败路径（模型 401）：auto-fail 标 failed', async () => {
     mockOutputComplete = false;
     metaStore['t-err'] = { status: 'queued' };

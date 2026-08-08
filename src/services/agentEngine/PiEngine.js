@@ -188,7 +188,7 @@ class PiEngine {
   async safeRunAnalysis(taskId, agentId) {
     try {
       const agentConfig = configManager.getAgent(agentId);
-      const sessionKey = `faq:${taskId}:${Date.now()}-${require('crypto').randomUUID().slice(0, 8)}`;
+      const sessionKey = `faq-${taskId}-${Date.now()}-${require('crypto').randomUUID().slice(0, 8)}`;
       await fileManager.updateMeta(taskId, {
         status: 'analyzing',
         triggeredAt: new Date().toISOString(),
