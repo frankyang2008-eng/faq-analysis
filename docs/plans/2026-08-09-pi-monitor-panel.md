@@ -143,80 +143,59 @@ git commit -m "feat(engine): summarizeEvents 摘要化纯函数——pi 监控�
 
 **Files:**
 - Modify: `src/routes/settings.js`（头部 require + 新路由）
-- Test: `tests/unit/settingsPiMonitor.test.js`
-- Test: `tests/integration/engine-routes-pi.test.js`（追加集成用例）
+- Test: `tests/integration/engine-routes-pi.test.js`（追加 pi-monitor 用例；不写 router.stack 单测——Express 内部结构耦合，review 已否）
 
-- [ ] **Step 1: 写失败单测**
+- [ ] **Step 1: 写失败集成测试**
+
+在 `tests/integration/engine-routes-pi.test.js` 顶部（beforeAll 之前）追加 childRegistry mock：
 
 ```javascript
-// tests/unit/settingsPiMonitor.test.js
-'use strict';
-
-const mockListRunning = jest.fn(() => ['t-run']);
+const mockListRunning = jest.fn(() => []);
 jest.mock('../../src/services/childRegistry', () => ({
-  listRunning: (...a) => mockListRunning(...a)
+  listRunning: (...a) => mockListRunning(...a),
+  register: jest.fn(),
+  unregister: jest.fn(),
+  get: jest.fn(() => null),
+  abort: jest.fn(() => false)
 }));
-const metaStore = {
-  't-run': { id: 't-run', status: 'analyzing', engine: 'pi', model: 'p/m', sessionKey: 'sk1', triggeredAt: '2026-08-09T00:00:00.000Z' },
-  't-oc': { id: 't-oc', status: 'analyzing', engine: 'openclaw' }
-};
-jest.mock('../../src/services/fileManager', () => ({
-  getMeta: jest.fn(async (id) => metaStore[id]),
-  getTaskDir: (id) => `/tmp/${id}`,
-  listTasks: jest.fn(async () => [
-    { id: 't-done', engine: 'pi', status: 'completed', completedAt: 'x' },
-    { id: 't-fail', engine: 'pi', status: 'failed', failCategory: 'pi-model-error', failReason: '401' },
-    { id: 't-oc2', engine: 'openclaw', status: 'completed' }
-  ])
-}));
-const mockGetTranscript = jest.fn(async () => ({ sessionId: 'sk1', events: [
-  { type: 'message', message: { role: 'assistant', content: [{ type: 'text', text: 'hi' }] } }
-] }));
-jest.mock('../../src/services/agentEngine', () => ({
-  getEngine: () => ({ getSessionInspector: () => ({ getTranscript: (...a) => mockGetTranscript(...a) }) })
-}));
-
-const router = require('../../src/routes/settings');
-
-function findRoute(method, path) {
-  return router.stack.find((l) => l.route && l.route.path === path && l.route.methods[method]);
-}
-
-describe('GET /api/settings/pi-monitor', () => {
-  test('路由已注册', () => {
-    expect(findRoute('get', '/pi-monitor')).toBeTruthy();
-  });
-
-  test('聚合：仅 pi 运行任务 + recent 过滤 pi 终态', async () => {
-    const layer = findRoute('get', '/pi-monitor');
-    const req = {}; const res = { json: jest.fn() };
-    mockListRunning.mockReturnValue(['t-run', 't-oc', 't-missing']);
-    await layer.route.stack[0].handle(req, res);
-    const body = res.json.mock.calls[0][0];
-    expect(body.success).toBe(true);
-    expect(body.running.map((r) => r.taskId)).toEqual(['t-run']);
-    expect(body.running[0]).toMatchObject({ status: 'analyzing', engine: 'pi', model: 'p/m', sessionKey: 'sk1' });
-    expect(body.running[0].events[0]).toMatchObject({ type: 'text', label: 'hi' });
-    expect(body.running[0].turns).toBe(1);
-    expect(body.recent.map((r) => r.taskId)).toEqual(['t-done', 't-fail']);
-  });
-
-  test('单任务异常隔离：坏任务降级占位不影响整体', async () => {
-    const layer = findRoute('get', '/pi-monitor');
-    mockGetTranscript.mockRejectedValueOnce(new Error('boom'));
-    const req = {}; const res = { json: jest.fn() };
-    await layer.route.stack[0].handle(req, res);
-    const body = res.json.mock.calls[0][0];
-    expect(body.success).toBe(true);
-    expect(body.running[0]).toMatchObject({ taskId: 't-run', error: 'boom' });
-  });
-});
 ```
+
+在 describe 内追加用例：
+
+```javascript
+  test('pi-monitor：401 无 key', async () => {
+    const noAuth = await request(app).get('/api/settings/pi-monitor');
+    expect(noAuth.status).toBe(401);
+  });
+
+  test('pi-monitor：running 仅含存活 pi 任务 + recent 过滤 pi 终态', async () => {
+    const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+    createTask(`task-${today}-050`, { status: 'analyzing', engine: 'pi', sessionKey: 'sk-mon-1', triggeredAt: new Date().toISOString() });
+    createTask(`task-${today}-051`, { status: 'analyzing', engine: 'openclaw' });
+    createTask(`task-${today}-052`, { status: 'failed', engine: 'pi', failCategory: 'pi-model-error', failReason: '401' });
+    mockListRunning.mockReturnValue([`task-${today}-050`, `task-${today}-051`]);
+
+    const res = await request(app)
+      .get('/api/settings/pi-monitor')
+      .set('x-api-key', 'test-api-key-12345');
+
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(true);
+    expect(res.body.running.map((r) => r.taskId)).toEqual([`task-${today}-050`]);
+    expect(res.body.running[0]).toMatchObject({ status: 'analyzing', engine: 'pi' });
+    expect(Array.isArray(res.body.running[0].events)).toBe(true);
+    const recentIds = res.body.recent.map((r) => r.taskId);
+    expect(recentIds).toContain(`task-${today}-052`);
+    expect(recentIds).not.toContain(`task-${today}-051`);
+  });
+```
+
+（sessionKey 无对应 JSONL 时 getTranscript 返回 events []，断言数组即可，确定性成立。）
 
 - [ ] **Step 2: 运行确认失败**
 
-Run: `npx jest tests/unit/settingsPiMonitor.test.js`
-Expected: FAIL（路由未注册）
+Run: `npx jest tests/integration/engine-routes-pi.test.js`
+Expected: FAIL（路由未注册 → 404）
 
 - [ ] **Step 3: 实现路由**
 
@@ -256,7 +235,8 @@ router.get('/pi-monitor', async (req, res) => {
           eventCount: events.length
         });
       } catch (err) {
-        running.push({ taskId, error: err.message });
+        log.warn(`pi-monitor 单任务聚合失败 ${taskId}: ${err.message}`);
+        running.push({ taskId, error: '读取失败' });
       }
     }
     const tasks = await fileManager.listTasks();
@@ -276,34 +256,15 @@ router.get('/pi-monitor', async (req, res) => {
 });
 ```
 
-- [ ] **Step 4: 追加集成用例**
+- [ ] **Step 4: 运行测试**
 
-在 `tests/integration/engine-routes-pi.test.js` 的 describe 内追加：
-
-```javascript
-  test('pi-monitor：401 无 key / 200 形状（running+recent 数组）', async () => {
-    const noAuth = await request(app).get('/api/settings/pi-monitor');
-    expect(noAuth.status).toBe(401);
-
-    const res = await request(app)
-      .get('/api/settings/pi-monitor')
-      .set('x-api-key', 'test-api-key-12345');
-    expect(res.status).toBe(200);
-    expect(res.body.success).toBe(true);
-    expect(Array.isArray(res.body.running)).toBe(true);
-    expect(Array.isArray(res.body.recent)).toBe(true);
-  });
-```
-
-- [ ] **Step 5: 运行测试**
-
-Run: `npx jest tests/unit/settingsPiMonitor.test.js tests/integration/engine-routes-pi.test.js`
+Run: `npx jest tests/integration/engine-routes-pi.test.js`
 Expected: PASS
 
-- [ ] **Step 6: 提交**
+- [ ] **Step 5: 提交**
 
 ```bash
-git add src/routes/settings.js tests/unit/settingsPiMonitor.test.js tests/integration/engine-routes-pi.test.js
+git add src/routes/settings.js tests/integration/engine-routes-pi.test.js
 git commit -m "feat(engine): GET /api/settings/pi-monitor 聚合端点——运行中 pi 任务摘要+recent（TDD）"
 ```
 
@@ -373,7 +334,7 @@ git commit -m "feat(engine): GET /api/settings/pi-monitor 聚合端点——运�
         body: JSON.stringify({ message: '请尽快完成分析并产出三个输出文件' })
       });
       const data = await res.json().catch(() => ({}));
-      this.showToast(data.success ? '催促已发送' : (data.error || '催促失败'), data.success ? 'success' : 'error');
+      this._showToast(data.success ? '催促已发送' : (data.error || '催促失败'), data.success ? 'success' : 'error');
       this.loadPiMonitor();
     },
 
@@ -381,7 +342,7 @@ git commit -m "feat(engine): GET /api/settings/pi-monitor 聚合端点——运�
       if (!confirm(`确认放弃任务 ${taskId}？`)) return;
       const res = await this.apiFetch(`/api/tasks/${taskId}/abort`, { method: 'POST' });
       const data = await res.json().catch(() => ({}));
-      this.showToast(data.success ? '任务已放弃' : (data.error || '放弃失败'), data.success ? 'success' : 'error');
+      this._showToast(data.success ? '任务已放弃' : (data.error || '放弃失败'), data.success ? 'success' : 'error');
       this.loadPiMonitor();
     },
 
@@ -392,71 +353,69 @@ git commit -m "feat(engine): GET /api/settings/pi-monitor 聚合端点——运�
         body: JSON.stringify({})
       });
       const data = await res.json().catch(() => ({}));
-      this.showToast(data.success ? '已重新触发' : (data.error || '触发失败'), data.success ? 'success' : 'error');
+      this._showToast(data.success ? '已重新触发' : (data.error || '触发失败'), data.success ? 'success' : 'error');
       this.loadPiMonitor();
     },
 ```
 
-注意：先确认 app.js 现有 toast 方法名（grep `showToast`；若现有实现叫别的名字如 `toast(...)`，用现有名）。
+toast 用现有 `_showToast(message, type)`（app.js:501），type 取 'success'/'error'（核对现有 safeType 白名单，若无 error 用 'warning'）。
 
 - [ ] **Step 2: index.html 面板区块**
 
-在 settings 视图（:804 起）agents 编辑区容器**之后**追加：
+在 settings 视图（:804 起）agents 编辑区容器**之后**追加。类名全部取自 index.html 现有 css（flex/items-center/gap-2/text-sm/text-xs/mt-1/btn-secondary/badge+badge-*/empty-state/input-field）；**task-card/btn-sm/settings-section 不存在，勿用**：
 
 ```html
             <!-- pi 运行时监控（设计 docs/plans/2026-08-09-pi-monitor-panel-design.md） -->
-            <div class="settings-section" x-show="true" style="margin-top:24px">
-              <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px">
-                <h3 style="margin:0">pi 运行时监控</h3>
-                <span class="badge" x-show="piMonitor.polling">自动刷新 4s</span>
+            <div class="mt-6">
+              <div class="flex items-center justify-between mb-2">
+                <h3 class="text-sm font-medium">pi 运行时监控</h3>
+                <span class="badge badge-analyzing" x-show="piMonitor.polling">自动刷新 4s</span>
               </div>
-              <div x-show="piMonitor.warn" class="empty-state" style="color:var(--danger)">监控刷新连续失败，请检查服务状态</div>
-              <div x-show="piMonitor.running.length === 0" class="empty-state">当前无 pi 任务运行</div>
+              <div x-show="piMonitor.warn" class="empty-state" style="color:var(--danger,#f87171)">监控刷新连续失败，请检查服务状态</div>
+              <div x-show="!piMonitor.warn && piMonitor.running.length === 0" class="empty-state">当前无 pi 任务运行</div>
 
               <template x-for="task in piMonitor.running" :key="task.taskId">
-                <div class="task-card" style="margin-bottom:12px">
-                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                    <strong x-text="task.taskId"></strong>
-                    <span class="badge" :class="'badge-' + task.status" x-text="task.error ? 'error' : task.status"></span>
-                    <span x-show="task.elapsedSec !== null" x-text="(task.elapsedSec || 0) + 's'"></span>
-                    <span x-show="task.model" x-text="task.model" style="opacity:.7;font-size:12px"></span>
-                    <span style="margin-left:auto;display:flex;gap:8px">
-                      <button class="btn btn-sm" @click="piMonitorNudge(task.taskId)">催促</button>
-                      <button class="btn btn-sm btn-danger" @click="piMonitorAbort(task.taskId)">放弃</button>
+                <div class="input-field" style="margin-bottom:12px;padding:12px">
+                  <div class="flex items-center gap-2" style="flex-wrap:wrap">
+                    <strong class="text-sm" x-text="task.taskId"></strong>
+                    <span class="badge" :class="'badge-' + (task.error ? 'failed' : task.status)" x-text="task.error ? 'error' : task.status"></span>
+                    <span class="text-xs" x-show="task.elapsedSec !== null" x-text="(task.elapsedSec || 0) + 's'"></span>
+                    <span class="text-xs" x-show="task.model" x-text="task.model" style="opacity:.7"></span>
+                    <span class="flex gap-2" style="margin-left:auto">
+                      <button class="btn-secondary text-sm" @click="piMonitorNudge(task.taskId)">催促</button>
+                      <button class="btn-secondary text-sm" style="color:var(--danger,#f87171)" @click="piMonitorAbort(task.taskId)">放弃</button>
                     </span>
                   </div>
-                  <div x-show="task.error" x-text="'读取失败: ' + task.error" style="color:var(--danger);margin-top:8px"></div>
-                  <div x-show="!task.error && task.events.length === 0" style="opacity:.7;margin-top:8px">初始化中（会话尚未生成）</div>
+                  <div x-show="task.error" class="text-xs mt-1" style="color:var(--danger,#f87171)" x-text="'读取失败: ' + task.error"></div>
+                  <div x-show="!task.error && task.events.length === 0" class="text-xs mt-1" style="opacity:.7">初始化中（会话尚未生成）</div>
                   <div x-show="!task.error && task.events.length > 0"
-                       style="margin-top:8px;max-height:320px;overflow-y:auto;font-family:monospace;font-size:12px;background:var(--bg-secondary,#111);padding:8px;border-radius:6px"
+                       style="margin-top:8px;max-height:320px;overflow-y:auto;font-family:monospace;font-size:12px;padding:8px;border-radius:6px;background:rgba(0,0,0,.25)"
                        x-effect="task.events.length; $el.scrollTop = $el.scrollHeight">
                     <template x-for="(ev, i) in task.events" :key="i">
-                      <div style="display:flex;gap:8px;white-space:pre-wrap">
+                      <div class="flex gap-2" style="white-space:pre-wrap">
                         <span style="opacity:.6" x-text="ev.type"></span>
                         <span x-text="(ev.label || '') + (ev.detail ? ' — ' + ev.detail : '')"></span>
                       </div>
                     </template>
                   </div>
-                  <div x-show="task.eventCount" style="opacity:.6;font-size:11px;margin-top:4px">
+                  <div class="text-xs mt-1" x-show="task.eventCount" style="opacity:.6">
                     事件总数 <span x-text="task.eventCount"></span> · turns <span x-text="task.turns"></span>
                   </div>
                 </div>
               </template>
 
-              <h4 style="margin:16px 0 8px">最近结束</h4>
+              <h4 class="text-sm font-medium" style="margin:16px 0 8px">最近结束</h4>
               <div x-show="piMonitor.recent.length === 0" class="empty-state">暂无 pi 任务记录</div>
               <template x-for="r in piMonitor.recent" :key="r.taskId">
-                <div style="display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--border,#333)">
-                  <span x-text="r.taskId"></span>
+                <div class="flex items-center gap-2" style="padding:6px 0;border-bottom:1px solid rgba(255,255,255,.1)">
+                  <span class="text-sm" x-text="r.taskId"></span>
                   <span class="badge" :class="'badge-' + r.status" x-text="r.status"></span>
-                  <span x-show="r.failReason" x-text="(r.failCategory || '') + ': ' + (r.failReason || '').slice(0, 60)" style="opacity:.7;font-size:12px"></span>
-                  <button class="btn btn-sm" style="margin-left:auto" @click="piMonitorRetry(r.taskId)">重试</button>
+                  <span class="text-xs" x-show="r.failReason" x-text="(r.failCategory || '') + ': ' + (r.failReason || '').slice(0, 60)" style="opacity:.7"></span>
+                  <button class="btn-secondary text-sm" style="margin-left:auto" @click="piMonitorRetry(r.taskId)">重试</button>
                 </div>
               </template>
             </div>
 ```
-
-注意：类名（task-card/btn-sm/badge-*/empty-state/settings-section）以 index.html 现有 css 为准——先 grep 确认存在性，不存在的类用现有近似类替换（不新增 css 文件）。
 
 - [ ] **Step 3: 提交**
 

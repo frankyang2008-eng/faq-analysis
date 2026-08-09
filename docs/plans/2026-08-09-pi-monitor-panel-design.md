@@ -98,10 +98,23 @@ JSON → Alpine 组件渲染任务卡片 + 事件时间线
 - 轮询失败静默跳过；连续 3 次失败面板顶部警告条
 - 端点只读幂等，多标签页各自轮询无副作用；走 settings 既有鉴权与限流
 
-## §5 测试策略
+## §5 review 结论（2026-08-09 双维度审查后定稿）
+
+采纳修正：
+1. 错误占位不泄漏 `err.message`：响应只给通用「读取失败」，细节服务端 log.warn（security S2，降级 Minor 但修复）
+2. 测试策略：废弃 router.stack 内部结构单测（Express 版本耦合），T2 覆盖整体移入集成套件 supertest（architect A5）
+3. 前端类名：task-card/btn-sm/settings-section 不存在，改用现有 utility 类（flex/text-sm/btn-secondary/badge-*/empty-state/input-field）；toast 用现有 `_showToast`（architect A6）
+
+降级/不修（记录为已知限制）：
+- listTasks 全量扫描随 4s 轮询执行（security S4）：本地任务量级可接受；若任务数上百需加缓存或降频
+- listRunning 与终态写入竞态（architect A4）：卡片可能提前移入 recent，下一轮询自愈，展示语义可接受
+- retry 对 completed 任务=重跑（security S5）：trigger 仅拒 analyzing/queued，重试按钮只出现在终态列表，属设计语义
+
+核实无问题：auth 保护范围（server.js apiKeyAuth 先于 settings 挂载）、XSS 全 x-text 闭合、PiSessionInspector 导出兼容（仅 PiEngine 引用）、无循环依赖。
+
+## §6 测试策略
 
 - 单测：summarizeEvents 纯函数（各事件映射/截断/thinking 跳过/isError 标记）
-- 单测：路由聚合（mock childRegistry/fileManager/inspector：pi 过滤、recent 截取、单任务异常隔离）
-- 集成：supertest GET /api/settings/pi-monitor（401 无 key / 200 形状）
+- 集成：supertest GET /api/settings/pi-monitor（401 无 key / running 仅 pi 存活 / recent 过滤 pi 终态）
 - 手工 E2E：本地容器跑夹具任务，设置页观察卡片+时间线+催促/放弃/重试三按钮实测
 - 回归：npm test 全绿
