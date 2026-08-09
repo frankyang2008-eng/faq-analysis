@@ -11,6 +11,15 @@ const path = require('path');
 const fs = require('fs');
 const os = require('os');
 
+const mockListRunning = jest.fn(() => []);
+jest.mock('../../src/services/childRegistry', () => ({
+  listRunning: (...a) => mockListRunning(...a),
+  register: jest.fn(),
+  unregister: jest.fn(),
+  get: jest.fn(() => null),
+  abort: jest.fn(() => false)
+}));
+
 let app;
 let tempDir;
 let configManager;
@@ -192,5 +201,31 @@ describe('T8 路由层引擎感知（pi 分支）', () => {
       exitSpy.mockRestore();
       PiSessionInspector.prototype.getTranscript = origGetTranscript;
     }
+  });
+
+  test('pi-monitor：401 无 key', async () => {
+    const noAuth = await request(app).get('/api/settings/pi-monitor');
+    expect(noAuth.status).toBe(401);
+  });
+
+  test('pi-monitor：running 仅含存活 pi 任务 + recent 过滤 pi 终态', async () => {
+    const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+    createTask(`task-${today}-050`, { status: 'analyzing', engine: 'pi', sessionKey: 'sk-mon-1', triggeredAt: new Date().toISOString() });
+    createTask(`task-${today}-051`, { status: 'analyzing', engine: 'openclaw' });
+    createTask(`task-${today}-052`, { status: 'failed', engine: 'pi', failCategory: 'pi-model-error', failReason: '401' });
+    mockListRunning.mockReturnValue([`task-${today}-050`, `task-${today}-051`]);
+
+    const res = await request(app)
+      .get('/api/settings/pi-monitor')
+      .set('x-api-key', 'test-api-key-12345');
+
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(true);
+    expect(res.body.running.map((r) => r.taskId)).toEqual([`task-${today}-050`]);
+    expect(res.body.running[0]).toMatchObject({ status: 'analyzing', engine: 'pi' });
+    expect(Array.isArray(res.body.running[0].events)).toBe(true);
+    const recentIds = res.body.recent.map((r) => r.taskId);
+    expect(recentIds).toContain(`task-${today}-052`);
+    expect(recentIds).not.toContain(`task-${today}-051`);
   });
 });

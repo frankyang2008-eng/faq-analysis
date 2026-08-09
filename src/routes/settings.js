@@ -1,5 +1,8 @@
 const express = require('express');
 const configManager = require('../services/configManager');
+const fileManager = require('../services/fileManager');
+const childRegistry = require('../services/childRegistry');
+const { getEngine } = require('../services/agentEngine');
 const log = require('../utils/logger').createLogger('settings');
 const router = express.Router();
 
@@ -47,6 +50,51 @@ router.get('/config', (req, res) => {
   } catch (err) {
     log.error('Get config error:', err);
     res.status(500).json({ error: 'Failed to get config' });
+  }
+});
+
+// GET /api/settings/pi-monitor — pi 运行时监控聚合（只读；设计 docs/plans/2026-08-09-pi-monitor-panel-design.md）
+router.get('/pi-monitor', async (req, res) => {
+  try {
+    const { summarizeEvents } = require('../services/agentEngine/PiSessionInspector');
+    const running = [];
+    for (const taskId of childRegistry.listRunning()) {
+      try {
+        const meta = await fileManager.getMeta(taskId);
+        if (!meta || meta.engine !== 'pi') continue;
+        const inspector = getEngine('pi').getSessionInspector();
+        const { events } = await inspector.getTranscript(meta.sessionKey, fileManager.getTaskDir(taskId));
+        const startedAt = meta.triggeredAt || null;
+        running.push({
+          taskId,
+          status: meta.status,
+          engine: 'pi',
+          model: meta.model || null,
+          sessionKey: meta.sessionKey || null,
+          startedAt,
+          elapsedSec: startedAt ? Math.max(0, Math.round((Date.now() - new Date(startedAt).getTime()) / 1000)) : null,
+          turns: events.filter((e) => e && e.type === 'message' && e.message && e.message.role === 'assistant').length,
+          events: summarizeEvents(events),
+          eventCount: events.length
+        });
+      } catch (err) {
+        log.warn(`pi-monitor 单任务聚合失败 ${taskId}: ${err.message}`);
+        running.push({ taskId, error: '读取失败' });
+      }
+    }
+    const tasks = await fileManager.listTasks();
+    const recent = tasks
+      .filter((t) => t.engine === 'pi' && ['completed', 'failed', 'aborted'].includes(t.status))
+      .slice(0, 10)
+      .map((t) => ({
+        taskId: t.id, status: t.status,
+        failCategory: t.failCategory || null, failReason: t.failReason || null,
+        completedAt: t.completedAt || null
+      }));
+    res.json({ success: true, running, recent });
+  } catch (err) {
+    log.error('Get pi-monitor error:', err);
+    res.status(500).json({ error: 'Failed to get pi monitor' });
   }
 });
 
