@@ -141,4 +141,35 @@ class PiSessionInspector {
   }
 }
 
+// 监控面板摘要化：JSONL 事件 → 结构化摘要（tool/text/tool-result），thinking 跳过
+// 截断阈值：tool arguments 80、text 200、toolResult 120；截尾 limit 条
+function summarizeEvents(events, limit = 50) {
+  const out = [];
+  for (const evt of Array.isArray(events) ? events : []) {
+    if (!evt || evt.type !== 'message' || !evt.message) continue;
+    const msg = evt.message;
+    const ts = evt.timestamp || msg.timestamp || null;
+    if (msg.role === 'assistant' && Array.isArray(msg.content)) {
+      for (const block of msg.content) {
+        if (!block || typeof block !== 'object') continue;
+        if (block.type === 'toolCall') {
+          const raw = block.arguments && typeof block.arguments === 'object'
+            ? (block.arguments.command || block.arguments.path || JSON.stringify(block.arguments))
+            : String(block.arguments || '');
+          out.push({ ts, type: 'tool', label: String(block.name || 'tool'), detail: String(raw).slice(0, 80) });
+        } else if (block.type === 'text' && block.text) {
+          out.push({ ts, type: 'text', label: String(block.text).slice(0, 200) });
+        }
+      }
+    } else if (msg.role === 'toolResult') {
+      const text = Array.isArray(msg.content)
+        ? msg.content.filter((b) => b && b.type === 'text').map((b) => b.text || '').join('')
+        : '';
+      out.push({ ts, type: 'tool-result', label: msg.isError ? 'error' : 'ok', detail: text.slice(0, 120) });
+    }
+  }
+  return out.slice(-limit);
+}
+
 module.exports = PiSessionInspector;
+module.exports.summarizeEvents = summarizeEvents;
