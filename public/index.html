@@ -921,6 +921,57 @@
         <div x-show="settingsAgents.length === 0" class="empty-state">
           <p class="empty-desc">暂无 Agent 配置，请点击"添加 Agent"</p>
         </div>
+
+        <!-- pi 运行时监控（设计 docs/plans/2026-08-09-pi-monitor-panel-design.md） -->
+        <div class="mt-6">
+          <div class="flex items-center justify-between mb-2">
+            <h3 class="text-sm font-medium">pi 运行时监控</h3>
+            <span class="badge badge-analyzing" x-show="piMonitor.polling">自动刷新 4s</span>
+          </div>
+          <div x-show="piMonitor.warn" class="empty-state" style="color:var(--danger,#f87171)">监控刷新连续失败，请检查服务状态</div>
+          <div x-show="!piMonitor.warn && piMonitor.running.length === 0" class="empty-state">当前无 pi 任务运行</div>
+
+          <template x-for="task in piMonitor.running" :key="task.taskId">
+            <div class="input-field" style="margin-bottom:12px;padding:12px">
+              <div class="flex items-center gap-2" style="flex-wrap:wrap">
+                <strong class="text-sm" x-text="task.taskId"></strong>
+                <span class="badge" :class="'badge-' + (task.error ? 'failed' : task.status)" x-text="task.error ? 'error' : task.status"></span>
+                <span class="text-xs" x-show="task.elapsedSec !== null" x-text="(task.elapsedSec || 0) + 's'"></span>
+                <span class="text-xs" x-show="task.model" x-text="task.model" style="opacity:.7"></span>
+                <span class="flex gap-2" style="margin-left:auto">
+                  <button class="btn-secondary text-sm" @click="piMonitorNudge(task.taskId)">催促</button>
+                  <button class="btn-secondary text-sm" style="color:var(--danger,#f87171)" @click="piMonitorAbort(task.taskId)">放弃</button>
+                </span>
+              </div>
+              <div x-show="task.error" class="text-xs mt-1" style="color:var(--danger,#f87171)" x-text="'读取失败: ' + task.error"></div>
+              <div x-show="!task.error && task.events.length === 0" class="text-xs mt-1" style="opacity:.7">初始化中（会话尚未生成）</div>
+              <div x-show="!task.error && task.events.length > 0"
+                   style="margin-top:8px;max-height:320px;overflow-y:auto;font-family:monospace;font-size:12px;padding:8px;border-radius:6px;background:rgba(0,0,0,.25)"
+                   x-effect="task.events.length; $el.scrollTop = $el.scrollHeight">
+                <template x-for="(ev, i) in task.events" :key="i">
+                  <div class="flex gap-2" style="white-space:pre-wrap">
+                    <span style="opacity:.6" x-text="ev.type"></span>
+                    <span x-text="(ev.label || '') + (ev.detail ? ' — ' + ev.detail : '')"></span>
+                  </div>
+                </template>
+              </div>
+              <div class="text-xs mt-1" x-show="task.eventCount" style="opacity:.6">
+                事件总数 <span x-text="task.eventCount"></span> · turns <span x-text="task.turns"></span>
+              </div>
+            </div>
+          </template>
+
+          <h4 class="text-sm font-medium" style="margin:16px 0 8px">最近结束</h4>
+          <div x-show="piMonitor.recent.length === 0" class="empty-state">暂无 pi 任务记录</div>
+          <template x-for="r in piMonitor.recent" :key="r.taskId">
+            <div class="flex items-center gap-2" style="padding:6px 0;border-bottom:1px solid rgba(255,255,255,.1)">
+              <span class="text-sm" x-text="r.taskId"></span>
+              <span class="badge" :class="'badge-' + r.status" x-text="r.status"></span>
+              <span class="text-xs" x-show="r.failReason" x-text="(r.failCategory || '') + ': ' + (r.failReason || '').slice(0, 60)" style="opacity:.7"></span>
+              <button class="btn-secondary text-sm" style="margin-left:auto" @click="piMonitorRetry(r.taskId)">重试</button>
+            </div>
+          </template>
+        </div>
       </div>
 
     </main>

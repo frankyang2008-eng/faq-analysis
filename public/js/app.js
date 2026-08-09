@@ -85,6 +85,8 @@ document.addEventListener('alpine:init', () => {
     batchAnalyzing: false,
     batchPhase: '',
     settingsAgents: [],
+    piMonitor: { running: [], recent: [], polling: false, warn: false, failStreak: 0 },
+    _piMonitorTimer: null,
     showAddForm: false,
     newAgent: { id: '', name: '', model: '', thinking: 'high', timeout: 600, default: false },
 
@@ -1487,7 +1489,13 @@ document.addEventListener('alpine:init', () => {
           }
         });
       }
-      if (view === 'settings') this.loadSettingsAgents();
+      if (view === 'settings') {
+        this.loadSettingsAgents();
+        this.loadPiMonitor();
+      } else {
+        clearTimeout(this._piMonitorTimer);
+        this.piMonitor.polling = false;
+      }
     },
 
     // 添加更多任务：滚回选择区并脉冲高亮（同屏时滚动无位移，高亮保证有可见反馈）
@@ -1530,6 +1538,61 @@ document.addEventListener('alpine:init', () => {
       } catch (e) {
         console.error('加载设置失败:', e);
       }
+    },
+
+    async loadPiMonitor() {
+      try {
+        const res = await this.apiFetch('/api/settings/pi-monitor');
+        const data = await res.json();
+        if (data.success) {
+          this.piMonitor.running = data.running || [];
+          this.piMonitor.recent = data.recent || [];
+          this.piMonitor.failStreak = 0;
+          this.piMonitor.warn = false;
+        }
+      } catch (e) {
+        this.piMonitor.failStreak++;
+        if (this.piMonitor.failStreak >= 3) this.piMonitor.warn = true;
+      }
+      this._piMonitorTick();
+    },
+
+    // 有运行任务且停留在 settings 视图时 4s 轮询，否则停止
+    _piMonitorTick() {
+      clearTimeout(this._piMonitorTimer);
+      const active = this.currentView === 'settings' && this.piMonitor.running.length > 0;
+      this.piMonitor.polling = active;
+      if (active) this._piMonitorTimer = setTimeout(() => this.loadPiMonitor(), 4000);
+    },
+
+    async piMonitorNudge(taskId) {
+      const res = await this.apiFetch(`/api/tasks/${taskId}/nudge`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message: '请尽快完成分析并产出三个输出文件' })
+      });
+      const data = await res.json().catch(() => ({}));
+      this._showToast(data.success ? '催促已发送' : (data.error || '催促失败'), data.success ? 'success' : 'error');
+      this.loadPiMonitor();
+    },
+
+    async piMonitorAbort(taskId) {
+      if (!confirm(`确认放弃任务 ${taskId}？`)) return;
+      const res = await this.apiFetch(`/api/tasks/${taskId}/abort`, { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      this._showToast(data.success ? '任务已放弃' : (data.error || '放弃失败'), data.success ? 'success' : 'error');
+      this.loadPiMonitor();
+    },
+
+    async piMonitorRetry(taskId) {
+      const res = await this.apiFetch(`/api/trigger/${taskId}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({})
+      });
+      const data = await res.json().catch(() => ({}));
+      this._showToast(data.success ? '已重新触发' : (data.error || '触发失败'), data.success ? 'success' : 'error');
+      this.loadPiMonitor();
     },
 
     // 保存 Agent 配置
