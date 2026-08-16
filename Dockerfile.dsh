@@ -1,0 +1,40 @@
+# Dockerfile.dsh —— 单容器：FAQ app + dsh CLI（npm 全局安装，无需 COPY 二进制）
+# ---- 镜像源配置（与 Dockerfile.pi 对齐，国内网络可达）----
+ARG NODE_IMAGE_REGISTRY=docker.m.daocloud.io/library/
+ARG NPM_REGISTRY=https://registry.npmmirror.com
+
+FROM ${NODE_IMAGE_REGISTRY}node:22-bookworm-slim
+
+ARG NPM_REGISTRY
+
+WORKDIR /app
+# supervisor 监督 faq-web（dsh 为被 spawn 的子进程，无需监督项）
+# dsh 依赖 node-pty：linux-arm64 无 prebuild，npm i -g 时 node-gyp 源码编译，需 python3/make/g++
+# （编译完即删；python3 保留照 pi 版）；slim 无 ca-certificates，https 源会握手失败
+RUN apt-get update && apt-get install -y --no-install-recommends supervisor python3 ca-certificates make g++ \
+    && rm -rf /var/lib/apt/lists/*
+COPY deploy/supervisord.dsh.conf /etc/supervisor/supervisord.conf
+
+COPY package*.json ./
+# rc 阶段版本钉死（不用 ^/~）：dsh CLI 全局装以进 PATH（DshEngine 默认 spawn 'dsh'，可被 DSH_BIN 覆盖）
+# 升级 dsh 手动改这两处版本号重建镜像
+RUN npm config set registry "${NPM_REGISTRY}" \
+    && npm ci --omit=dev \
+    && npm i -g -E @deepseek-ai/dsh@0.1.0-rc.6 \
+    && command -v dsh \
+    && apt-get purge -y make g++ && apt-get autoremove -y && rm -rf /var/lib/apt/lists/*
+COPY src ./src
+COPY public ./public
+COPY config ./config
+COPY skills ./skills
+
+ENV HOME=/home/node
+RUN useradd -m node || true
+# 卷挂载点：/app/data/tasks（任务）、/home/node/.dsh（dsh 会话，DSH_HOME 指向）
+# 预建并 chown 给 node：命名卷首次挂载若目录不存在会以 root 创建，node 无法写
+RUN mkdir -p /app/data/tasks /home/node/.dsh && chown -R node:node /app/data /home/node/.dsh
+VOLUME ["/app/data/tasks", "/home/node/.dsh"]
+
+# 无人值守权限：danger-full-access（compose 注入 DSH_PERMISSION_MODE），容器即隔离边界
+EXPOSE 3000
+CMD ["supervisord", "-c", "/etc/supervisor/supervisord.conf"]

@@ -1,0 +1,18 @@
+services:
+  faq-dsh:
+    build:
+      context: .
+      dockerfile: Dockerfile.dsh
+    ports:
+      - "127.0.0.1:33992:3000"
+    environment:
+      - API_KEY=${API_KEY}
+      - DEEPSEEK_API_KEY=${DEEPSEEK_API_KEY}
+      - DSH_HOME=/home/node/.dsh
+      - DSH_PERMISSION_MODE=danger-full-access
+    volumes:
+      - ./data/tasks:/app/data/tasks
+      - ./config:/app/config
+      - dsh-home:/home/node/.dsh
+volumes:
+  dsh-home:
