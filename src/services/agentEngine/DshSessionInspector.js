@@ -4,6 +4,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const zlib = require('zlib');
+const log = require('../../utils/logger').createLogger('dshSessionInspector');
 
 // 缓存条目上限，超出按插入序淘汰最旧
 const MAX_CACHE_ENTRIES = 64;
@@ -33,6 +34,7 @@ function scanZstdFrames(buf) {
     const checksum = (descriptor & 0x04) !== 0;
     const dictionaryFlag = descriptor & 0x03;
     const dictionaryBytes = dictionaryFlag === 3 ? 4 : dictionaryFlag;
+    // RFC 8878：flag 1/2/3 → FCS 占 2/4/8 字节（即 1<<flag；2 字节的 +256 只影响值不影响长度）
     const contentSizeBytes = contentSizeFlag === 0 ? (singleSegment ? 1 : 0) : 1 << contentSizeFlag;
     const remainingHeaderBytes = (singleSegment ? 0 : 1) + dictionaryBytes + contentSizeBytes;
     if (buf.length - offset < remainingHeaderBytes) return { frames, tornStart: start };
@@ -166,7 +168,11 @@ class DshSessionInspector {
     let consumed = 0;
     for (const fr of frames) {
       let plain;
-      try { plain = zlib.zstdDecompressSync(buf.subarray(fr.start, fr.end)); } catch (_) { break; }
+      try { plain = zlib.zstdDecompressSync(buf.subarray(fr.start, fr.end)); } catch (e) {
+        // 完整帧解码失败：保留已确认事件并停在此处，告警避免静默卡死
+        log.warn({ start: fr.start, end: fr.end, err: e.message }, 'dsh zstd 帧解码失败，增量解析暂停');
+        break;
+      }
       this._parseLines(plain.toString('utf8'), events);
       consumed = fr.end;
     }
@@ -292,3 +298,4 @@ function summarizeEvents(events, limit = 50) {
 
 module.exports = DshSessionInspector;
 module.exports.summarizeEvents = summarizeEvents;
+module.exports.scanZstdFrames = scanZstdFrames; // 供单测直接校验帧边界解析
