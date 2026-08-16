@@ -97,7 +97,10 @@ class FileManager {
 
   _writeMeta(taskId, meta) {
     const metaPath = path.join(this.dataDir, taskId, 'meta.json');
-    fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2), 'utf-8');
+    // 原子写：先写临时文件再 rename，避免并发读（dispatch getMeta / 前端轮询）看到截断的 JSON
+    const tmpPath = metaPath + '.tmp';
+    fs.writeFileSync(tmpPath, JSON.stringify(meta, null, 2), 'utf-8');
+    fs.renameSync(tmpPath, metaPath);
   }
 
   async getMeta(taskId) {

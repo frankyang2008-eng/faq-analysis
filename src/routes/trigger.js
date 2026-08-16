@@ -101,8 +101,11 @@ router.get('/:taskId/message', validateTaskId, async (req, res) => {
 
     const agent = configManager.getDefaultAgent();
     const engine = getEngine(agent && agent.engine ? agent.engine : 'openclaw');
-    const { cmd, args } = engine.buildCommand(agent, req.params.taskId, meta.sessionKey || 'preview');
-    const commandPreview = cmd + ' ' + args.join(' ');
+    const built = engine.buildCommand(agent, req.params.taskId, meta.sessionKey || 'preview');
+    // dsh 引擎走 SDK 进程内运行无 CLI 命令：buildCommand 返回 SDK 选项而非 {cmd,args}，退化为描述性预览
+    const commandPreview = Array.isArray(built.args)
+      ? built.cmd + ' ' + built.args.join(' ')
+      : `dsh(SDK 进程内运行，无 CLI 命令) --model ${built.model || (agent && agent.model) || ''} --session-id ${meta.sessionKey || 'preview'}`;
 
     res.json({ success: true, command: commandPreview });
   } catch (err) {
