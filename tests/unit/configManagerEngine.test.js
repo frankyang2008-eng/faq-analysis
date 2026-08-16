@@ -10,6 +10,9 @@ describe('validateAgentConfig engine 字段', () => {
     expect(validateAgentConfig({ ...base, engine: 'pi' })).toEqual([]);
     expect(validateAgentConfig({ ...base, engine: 'openclaw' })).toEqual([]);
   });
+  test('engine=dsh 合法', () => {
+    expect(validateAgentConfig({ ...base, engine: 'dsh' })).toEqual([]);
+  });
   test('非法 engine 报错', () => {
     expect(validateAgentConfig({ ...base, engine: 'x' }).length).toBeGreaterThan(0);
   });
