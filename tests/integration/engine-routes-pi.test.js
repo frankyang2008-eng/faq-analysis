@@ -24,8 +24,10 @@ let app;
 let tempDir;
 let configManager;
 let PiSessionInspector;
+let DshSessionInspector;
 let origGetDefaultAgent;
 let origGetTranscript;
+let origDshGetTranscript;
 
 beforeAll(() => {
   tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'faq-engine-routes-'));
@@ -40,13 +42,16 @@ beforeAll(() => {
   app = require('../../src/server');
   configManager = require('../../src/services/configManager');
   PiSessionInspector = require('../../src/services/agentEngine/PiSessionInspector');
+  DshSessionInspector = require('../../src/services/agentEngine/DshSessionInspector');
   origGetDefaultAgent = configManager.getDefaultAgent;
   origGetTranscript = PiSessionInspector.prototype.getTranscript;
+  origDshGetTranscript = DshSessionInspector.prototype.getTranscript;
 });
 
 afterAll(() => {
   if (configManager) configManager.getDefaultAgent = origGetDefaultAgent;
   if (PiSessionInspector) PiSessionInspector.prototype.getTranscript = origGetTranscript;
+  if (DshSessionInspector) DshSessionInspector.prototype.getTranscript = origDshGetTranscript;
   if (tempDir && fs.existsSync(tempDir)) {
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
@@ -227,5 +232,37 @@ describe('T8 路由层引擎感知（pi 分支）', () => {
     const recentIds = res.body.recent.map((r) => r.taskId);
     expect(recentIds).toContain(`task-${today}-052`);
     expect(recentIds).not.toContain(`task-${today}-051`);
+  });
+
+  test('pi-monitor：运行中 dsh 任务进入摘要且 engine 标记 dsh（inspector 按 engine 分发）', async () => {
+    createTask(`task-${today}-053`, { status: 'analyzing', engine: 'dsh', sessionKey: 'sk-dsh-mon', triggeredAt: new Date().toISOString() });
+    createTask(`task-${today}-054`, { status: 'completed', engine: 'dsh', completedAt: new Date().toISOString() });
+    mockListRunning.mockReturnValue([`task-${today}-053`]);
+
+    const dshEvents = [
+      { type: 'assistant/message', time: 1, data: { message: { content: [{ type: 'text', text: 'dsh-hello' }] } } },
+      { type: 'turn/end', time: 2, data: { reason: { kind: 'stop' } } }
+    ];
+    DshSessionInspector.prototype.getTranscript = async () => ({ sessionId: 'sid-dsh-mon', events: dshEvents });
+
+    try {
+      const res = await request(app)
+        .get('/api/settings/pi-monitor')
+        .set('x-api-key', 'test-api-key-12345');
+
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.running.map((r) => r.taskId)).toEqual([`task-${today}-053`]);
+      expect(res.body.running[0]).toMatchObject({ status: 'analyzing', engine: 'dsh', sessionKey: 'sk-dsh-mon', turns: 1 });
+      expect(res.body.running[0].events).toEqual([
+        { ts: 1, type: 'text', label: 'dsh-hello' },
+        { ts: 2, type: 'turn-end', label: 'stop' }
+      ]);
+      const recentIds = res.body.recent.map((r) => r.taskId);
+      expect(recentIds).toContain(`task-${today}-054`);
+    } finally {
+      DshSessionInspector.prototype.getTranscript = origDshGetTranscript;
+      mockListRunning.mockReturnValue([]);
+    }
   });
 });

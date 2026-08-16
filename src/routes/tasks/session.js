@@ -36,12 +36,12 @@ router.get('/:taskId/agent-info', validateTaskId, async (req, res) => {
       terminalError: meta.terminalError || null
     };
 
-    // pi 引擎不调 openclaw CLI：直接读 pi jsonl 转写返回会话信息
-    if ((meta.engine || 'openclaw') === 'pi') {
-      const inspector = getEngine('pi').getSessionInspector();
+    // pi/dsh 引擎不调 openclaw CLI：直接读各自 jsonl 转写返回会话信息
+    if (['pi', 'dsh'].includes(meta.engine || 'openclaw')) {
+      const inspector = getEngine(meta.engine).getSessionInspector();
       const taskDir = fileManager.getTaskDir(taskId);
       const { sessionId, events } = await inspector.getTranscript(meta.sessionKey, taskDir);
-      return res.json({ success: true, engine: 'pi', sessionId, messages: events });
+      return res.json({ success: true, engine: meta.engine, sessionId, messages: events });
     }
 
     try {

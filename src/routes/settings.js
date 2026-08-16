@@ -56,24 +56,27 @@ router.get('/config', (req, res) => {
 // GET /api/settings/pi-monitor — pi 运行时监控聚合（只读；设计 docs/plans/2026-08-09-pi-monitor-panel-design.md）
 router.get('/pi-monitor', async (req, res) => {
   try {
-    const { summarizeEvents } = require('../services/agentEngine/PiSessionInspector');
     const running = [];
     for (const taskId of childRegistry.listRunning()) {
       try {
         const meta = await fileManager.getMeta(taskId);
-        if (!meta || meta.engine !== 'pi') continue;
-        const inspector = getEngine('pi').getSessionInspector();
+        if (!meta || !['pi', 'dsh'].includes(meta.engine)) continue;
+        const inspector = getEngine(meta.engine).getSessionInspector();
         const { events } = await inspector.getTranscript(meta.sessionKey, fileManager.getTaskDir(taskId));
+        // 摘要函数随 inspector 所属引擎取（pi/dsh 输出键一致，事件形状不同）
+        const { summarizeEvents } = inspector.constructor;
         const startedAt = meta.triggeredAt || null;
         running.push({
           taskId,
           status: meta.status,
-          engine: 'pi',
+          engine: meta.engine,
           model: meta.model || null,
           sessionKey: meta.sessionKey || null,
           startedAt,
           elapsedSec: startedAt ? Math.max(0, Math.round((Date.now() - new Date(startedAt).getTime()) / 1000)) : null,
-          turns: events.filter((e) => e && e.type === 'message' && e.message && e.message.role === 'assistant').length,
+          turns: events.filter((e) => meta.engine === 'dsh'
+            ? e && e.type === 'assistant/message'
+            : e && e.type === 'message' && e.message && e.message.role === 'assistant').length,
           events: summarizeEvents(events),
           eventCount: events.length
         });
@@ -84,7 +87,7 @@ router.get('/pi-monitor', async (req, res) => {
     }
     const tasks = await fileManager.listTasks();
     const recent = tasks
-      .filter((t) => t.engine === 'pi' && ['completed', 'failed', 'aborted'].includes(t.status))
+      .filter((t) => ['pi', 'dsh'].includes(t.engine) && ['completed', 'failed', 'aborted'].includes(t.status))
       .slice(0, 10)
       .map((t) => ({
         taskId: t.id, status: t.status,

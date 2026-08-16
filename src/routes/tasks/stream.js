@@ -106,9 +106,9 @@ router.get('/:taskId/stream', validateTaskId, async (req, res) => {
 
     sendEvent('connected', { taskId, sessionKey: meta.sessionKey, status: meta.status });
 
-    // pi 引擎不走 SQLite：直接轮询 pi jsonl 转写文件增量推送
-    if ((meta.engine || 'openclaw') === 'pi') {
-      const inspector = getEngine('pi').getSessionInspector();
+    // pi/dsh 引擎不走 SQLite：直接轮询各自 jsonl 转写文件增量推送
+    if (['pi', 'dsh'].includes(meta.engine || 'openclaw')) {
+      const inspector = getEngine(meta.engine).getSessionInspector();
       const taskDir = fileManager.getTaskDir(taskId);
       let sent = 0;
       let piClosed = false;
@@ -117,7 +117,7 @@ router.get('/:taskId/stream', validateTaskId, async (req, res) => {
         if (piClosed) return;
         try {
           const { sessionId, events } = await inspector.getTranscript(meta.sessionKey, taskDir);
-          if (sessionId && sent === 0) sendEvent('subscribed', { sessionId, source: 'pi-jsonl' });
+          if (sessionId && sent === 0) sendEvent('subscribed', { sessionId, source: meta.engine === 'dsh' ? 'dsh-jsonl' : 'pi-jsonl' });
           for (const evt of events.slice(sent)) sendEvent('trajectory', evt);
           sent = events.length;
           const fresh = await fileManager.getMeta(taskId);
@@ -126,7 +126,7 @@ router.get('/:taskId/stream', validateTaskId, async (req, res) => {
             return res.end();
           }
         } catch (e) {
-          log.warn({ taskId, err: e.message }, 'pi transcript 轮询失败，稍后重试');
+          log.warn({ taskId, err: e.message }, 'jsonl 转写轮询失败，稍后重试');
         }
         if (!piClosed) piTimer = setTimeout(poll, POLL_INTERVAL_MS);
       };
@@ -226,9 +226,9 @@ router.get('/:taskId/trajectory', validateTaskId, async (req, res) => {
       return res.status(400).json({ error: '任务尚未触发分析（无 sessionKey），无 trajectory' });
     }
 
-    // pi 引擎：不走 openclaw sqlite 会话库，直接读 pi JSONL 转写
-    if ((meta.engine || 'openclaw') === 'pi') {
-      const inspector = getEngine('pi').getSessionInspector();
+    // pi/dsh 引擎：不走 openclaw sqlite 会话库，直接读各自 JSONL 转写
+    if (['pi', 'dsh'].includes(meta.engine || 'openclaw')) {
+      const inspector = getEngine(meta.engine).getSessionInspector();
       const taskDir = fileManager.getTaskDir(taskId);
       const { sessionId, events } = await inspector.getTranscript(meta.sessionKey, taskDir);
       const full = req.query && req.query.full === '1';
@@ -239,7 +239,7 @@ router.get('/:taskId/trajectory', validateTaskId, async (req, res) => {
         taskId,
         sessionKey: meta.sessionKey,
         sessionId,
-        engine: 'pi',
+        engine: meta.engine,
         eventCount: events.length,
         returnedCount: tail.length,
         truncated: events.length > tail.length,
