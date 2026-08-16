@@ -13,6 +13,7 @@
     "test:integration": "jest tests/integration/ --runInBand --forceExit"
   },
   "dependencies": {
+    "@deepseek-ai/dsh-sdk-client": "0.1.0-rc.6",
     "adm-zip": "^0.5.10",
     "cors": "^2.8.5",
     "express": "^4.18.2",
