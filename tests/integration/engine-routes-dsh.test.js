@@ -193,9 +193,10 @@ describe('T8 dsh 引擎路由全链路', () => {
       expect(meta.sessionKey).toMatch(/^faq-/);
       expect(meta.dshSessionId).toBe(meta.sessionKey);
 
-      // SDK 透传：launch.command 默认 dsh、cwd=任务目录、provider/model 拆分、命名会话
+      // SDK 透传：launch.command 默认打包 runtime、args=cordis.yml、cwd=任务目录、provider/model 拆分、命名会话
       const harness = ctl.harness;
-      expect(harness.opts.launch.command).toBe('dsh');
+      expect(harness.opts.launch.command).toBe('/opt/dsh-runtime/dsh-jsonrpc-agent');
+      expect(harness.opts.launch.args).toEqual(['/opt/dsh-runtime/cordis.yml']);
       expect(harness.opts.launch.cwd).toBe(fileManager.getTaskDir(taskId));
       expect(harness.opts.provider).toBe('deepseek');
       expect(harness.opts.model).toBe('deepseek-v4-flash');

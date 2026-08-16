@@ -1,4 +1,4 @@
-# Dockerfile.dsh —— 单容器：FAQ app + dsh CLI（npm 全局安装，无需 COPY 二进制）
+# Dockerfile.dsh —— 单容器：FAQ app + dsh jsonrpc-agent runtime（宿主挂载 deploy/dsh-runtime 到 /opt/dsh-runtime）
 # ---- 镜像源配置（与 Dockerfile.pi 对齐，国内网络可达）----
 ARG NODE_IMAGE_REGISTRY=docker.m.daocloud.io/library/
 ARG NPM_REGISTRY=https://registry.npmmirror.com
@@ -8,21 +8,17 @@ FROM ${NODE_IMAGE_REGISTRY}node:22-bookworm-slim
 ARG NPM_REGISTRY
 
 WORKDIR /app
-# supervisor 监督 faq-web（dsh 为被 spawn 的子进程，无需监督项）
-# dsh 依赖 node-pty：linux-arm64 无 prebuild，npm i -g 时 node-gyp 源码编译，需 python3/make/g++
-# （编译完即删；python3 保留照 pi 版）；slim 无 ca-certificates，https 源会握手失败
-RUN apt-get update && apt-get install -y --no-install-recommends supervisor python3 ca-certificates make g++ \
+# supervisor 监督 faq-web（dsh runtime 为被 spawn 的子进程，无需监督项）
+# app 依赖无原生模块，不需 make/g++；slim 无 ca-certificates，https 源会握手失败
+RUN apt-get update && apt-get install -y --no-install-recommends supervisor ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 COPY deploy/supervisord.dsh.conf /etc/supervisor/supervisord.conf
 
 COPY package*.json ./
-# rc 阶段版本钉死（不用 ^/~）：dsh CLI 全局装以进 PATH（DshEngine 默认 spawn 'dsh'，可被 DSH_BIN 覆盖）
-# 升级 dsh 手动改这两处版本号重建镜像
+# runtime 二进制（dsh-jsonrpc-agent，deepseek-harness build-exe-for-python-sdk 产物）
+# 不入库：compose 以 ro 挂载 ./deploy/dsh-runtime → /opt/dsh-runtime（DshEngine 默认路径）
 RUN npm config set registry "${NPM_REGISTRY}" \
-    && npm ci --omit=dev \
-    && npm i -g -E @deepseek-ai/dsh@0.1.0-rc.6 \
-    && command -v dsh \
-    && apt-get purge -y make g++ && apt-get autoremove -y && rm -rf /var/lib/apt/lists/*
+    && npm ci --omit=dev
 COPY src ./src
 COPY public ./public
 COPY config ./config

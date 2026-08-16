@@ -65,3 +65,4 @@ npm-debug.log*
 
 # pi linux 二进制构建暂存（Dockerfile.pi 构建上下文，勿提交）
 pi/out/
+deploy/dsh-runtime/

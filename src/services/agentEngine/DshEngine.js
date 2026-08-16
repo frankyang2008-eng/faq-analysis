@@ -59,20 +59,29 @@ class DshEngine {
     return path.resolve(fileManager.dataDir, '..', 'dsh-home');
   }
 
-  // 配置透传：agentConfig → SDK 构造参数（launch.command/env + cwd/provider/model）
+  // 配置透传：agentConfig → SDK 构造参数（launch.command/args/env + cwd/provider/model）
+  // SDK 子进程必须是打包的 jsonrpc-agent runtime（非 dsh CLI），cordis.yml 以参数传入
   buildCommand(agentConfig, taskId) {
     const taskDir = fileManager.getTaskDir(taskId);
+    const dshHome = this._getDshHome();
     const env = {
       ...process.env, // DEEPSEEK_API_KEY 等凭据随父环境透传（日志中不得出现）
-      DSH_HOME: this._getDshHome(),
+      DSH_HOME: dshHome,
+      // cordis 默认会话根为 cwd/.sessions（任务目录内）；钉到 DSH_HOME/sessions：
+      // 会话入持久卷，且与 getSessionInspector 的默认锚点一致
+      DSH_SESSION_ROOT: path.join(dshHome, 'sessions'),
       DSH_PERMISSION_MODE: 'danger-full-access'
     };
     if (agentConfig.baseUrl) env.DEEPSEEK_BASE_URL = agentConfig.baseUrl;
-    if (agentConfig.thinking) env.DSH_THINKING = agentConfig.thinking;
     const modelStr = String(agentConfig.model || '');
     const slash = modelStr.indexOf('/');
     const opts = {
-      launch: { command: process.env.DSH_BIN || 'dsh', env, cwd: taskDir },
+      launch: {
+        command: process.env.DSH_RUNTIME_BIN || '/opt/dsh-runtime/dsh-jsonrpc-agent',
+        args: [process.env.DSH_CORDIS_CONFIG || '/opt/dsh-runtime/cordis.yml'],
+        env,
+        cwd: taskDir
+      },
       cwd: taskDir,
       model: slash === -1 ? modelStr : modelStr.slice(slash + 1)
     };

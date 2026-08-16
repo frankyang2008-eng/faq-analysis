@@ -13,6 +13,8 @@ services:
     volumes:
       - ./data/tasks:/app/data/tasks
       - ./config:/app/config
+      # dsh-jsonrpc-agent 打包二进制 + cordis.yml（构建产物，不入库）
+      - ./deploy/dsh-runtime:/opt/dsh-runtime:ro
       - dsh-home:/home/node/.dsh
 volumes:
   dsh-home:

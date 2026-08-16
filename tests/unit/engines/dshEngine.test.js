@@ -25,17 +25,24 @@ describe('DshEngine.buildCommand（配置透传）', () => {
   const baseConfig = { id: 'dsh-agent', engine: 'dsh', model: 'deepseek-v4-flash', thinking: 'high', timeout: 60 };
 
   afterEach(() => {
-    delete process.env.DSH_BIN;
+    delete process.env.DSH_RUNTIME_BIN;
+    delete process.env.DSH_CORDIS_CONFIG;
     delete process.env.DSH_HOME;
   });
 
-  test('launch.command 默认 dsh，DSH_BIN 可覆盖；cwd 为任务目录', () => {
+  test('launch.command 默认打包 runtime，DSH_RUNTIME_BIN 可覆盖；cwd 为任务目录', () => {
     const r = engine.buildCommand(baseConfig, 't1');
-    expect(r.launch.command).toBe('dsh');
+    expect(r.launch.command).toBe('/opt/dsh-runtime/dsh-jsonrpc-agent');
     expect(r.launch.cwd).toBe('/app/data/tasks/t1');
     expect(r.cwd).toBe('/app/data/tasks/t1');
-    process.env.DSH_BIN = '/opt/dsh/bin';
-    expect(engine.buildCommand(baseConfig, 't1').launch.command).toBe('/opt/dsh/bin');
+    process.env.DSH_RUNTIME_BIN = '/custom/agent-bin';
+    expect(engine.buildCommand(baseConfig, 't1').launch.command).toBe('/custom/agent-bin');
+  });
+
+  test('launch.args 为 cordis.yml 路径：DSH_CORDIS_CONFIG 优先，否则默认镜像路径', () => {
+    expect(engine.buildCommand(baseConfig, 't1').launch.args).toEqual(['/opt/dsh-runtime/cordis.yml']);
+    process.env.DSH_CORDIS_CONFIG = '/custom/cordis.yml';
+    expect(engine.buildCommand(baseConfig, 't1').launch.args).toEqual(['/custom/cordis.yml']);
   });
 
   test('env：DSH_PERMISSION_MODE=danger-full-access、DSH_HOME 注入、DEEPSEEK_API_KEY 透传', () => {
@@ -45,6 +52,11 @@ describe('DshEngine.buildCommand（配置透传）', () => {
     expect(typeof launch.env.DSH_HOME).toBe('string');
     expect(launch.env.DSH_HOME.length).toBeGreaterThan(0);
     expect(launch.env.DEEPSEEK_API_KEY).toBe('sk-probe-123');
+  });
+
+  test('DSH_SESSION_ROOT 钉在 DSH_HOME/sessions（inspector 默认锚点、会话入持久卷）', () => {
+    process.env.DSH_HOME = '/custom/dsh-home';
+    expect(engine.buildCommand(baseConfig, 't1').launch.env.DSH_SESSION_ROOT).toBe('/custom/dsh-home/sessions');
   });
 
   test('DSH_HOME：外部已设置时透传，未设置时落 dataDir 兄弟目录', () => {
@@ -59,13 +71,6 @@ describe('DshEngine.buildCommand（配置透传）', () => {
     expect(withUrl.launch.env.DEEPSEEK_BASE_URL).toBe('https://gw.example.com/v1');
     expect(engine.buildCommand(baseConfig, 't1').launch.env).not.toHaveProperty('DEEPSEEK_BASE_URL');
     expect(engine.buildCommand({ ...baseConfig, baseUrl: '' }, 't1').launch.env).not.toHaveProperty('DEEPSEEK_BASE_URL');
-  });
-
-  test('thinking 透传为 DSH_THINKING；未配置不注入', () => {
-    expect(engine.buildCommand(baseConfig, 't1').launch.env.DSH_THINKING).toBe('high');
-    const c = { ...baseConfig };
-    delete c.thinking;
-    expect(engine.buildCommand(c, 't1').launch.env).not.toHaveProperty('DSH_THINKING');
   });
 
   test('model 带 provider/ 拆分：provider 与 model 分别进 SDK 选项', () => {
