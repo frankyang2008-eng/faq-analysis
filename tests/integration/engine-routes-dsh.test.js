@@ -242,7 +242,7 @@ describe('T8 dsh 引擎路由全链路', () => {
     }
   });
 
-  test('nudge：kill 旧 run → 同 sessionKey + 催促消息重跑 → completed', async () => {
+  test('nudge：kill 旧 run → 新 sessionKey + 催促消息重跑 → completed（runtime 不支持同 id resume）', async () => {
     const restore = useDshAgent();
     const taskId = `task-${today}-062`;
     createTask(taskId);
@@ -269,13 +269,16 @@ describe('T8 dsh 引擎路由全链路', () => {
       expect(res.body.success).toBe(true);
 
       await waitFor(async () => (await getMeta(taskId)).status === 'completed');
-      // 共两次 run：旧 harness 已关闭，新 run 同 sessionKey 续接且 prompt=催促消息
+      // 共两次 run：旧 harness 已关闭；新 run 用新 sessionKey（同 id resume 会 id collision），prompt 带任务目录
       expect(mockSdk.harnesses.length).toBe(2);
       expect(mockSdk.harnesses[0].closed).toBe(true);
-      expect(mockSdk.harnesses[1].lastOptions.sessionId).toBe(sessionKey);
-      expect(mockSdk.harnesses[1].lastInput).toBe('请尽快产出文件');
+      expect(mockSdk.harnesses[1].lastOptions.sessionId).not.toBe(sessionKey);
+      expect(mockSdk.harnesses[1].lastOptions.sessionId).toMatch(new RegExp(`^faq-${taskId}-`));
+      expect(mockSdk.harnesses[1].lastInput).toContain('请尽快产出文件');
+      expect(mockSdk.harnesses[1].lastInput).toContain('任务目录：');
       const meta = await getMeta(taskId);
       expect(meta.status).toBe('completed');
+      expect(meta.dshSessionId).toBe(mockSdk.harnesses[1].lastOptions.sessionId);
       expect(meta.failReason).toBeNull();
       expect(queueManager.isRunning(taskId)).toBe(false);
     } finally {

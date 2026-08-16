@@ -192,7 +192,7 @@ describe('DshEngine.safeRunAnalysis', () => {
 describe('DshEngine.nudge', () => {
   const agentConfig = { id: 'dsh-agent', engine: 'dsh', model: 'deepseek-v4-flash', thinking: 'high', timeout: 60 };
 
-  test('时序：abort 当前 run → 轮询等旧句柄退出（≤6s）→ 同 sessionKey 重跑', async () => {
+  test('时序：abort 当前 run → 轮询等旧句柄退出（≤6s）→ 新 sessionKey 重跑（runtime 不支持同 id resume，复用必 id collision）', async () => {
     metaStore['t-nudge'] = { status: 'analyzing', failReason: 'old', failCategory: 'old' };
     const engine = newEngine();
     jest.spyOn(engine, '_executeRun').mockResolvedValue(undefined);
@@ -209,7 +209,13 @@ describe('DshEngine.nudge', () => {
     // 等待真实退出：不早于句柄移除，也不超过 6s 上限
     expect(elapsed).toBeGreaterThanOrEqual(200);
     expect(elapsed).toBeLessThan(6000);
-    expect(engine._executeRun).toHaveBeenCalledWith('t-nudge', 'dsh-agent', agentConfig, 'faq-t-nudge-1-k1', '请尽快产出文件', 1);
+    // 重跑用新 sessionKey（非传入的旧 key），且回写 meta 供监控面板定位新会话
+    const call = engine._executeRun.mock.calls[0];
+    expect(call[0]).toBe('t-nudge');
+    expect(call[3]).not.toBe('faq-t-nudge-1-k1');
+    expect(call[3]).toMatch(/^faq-t-nudge-/);
+    expect(metaStore['t-nudge'].sessionKey).toBe(call[3]);
+    expect(metaStore['t-nudge'].dshSessionId).toBe(call[3]);
     expect(metaStore['t-nudge'].status).toBe('analyzing');
     expect(metaStore['t-nudge'].failReason).toBeNull();
     expect(metaStore['t-nudge'].failCategory).toBeNull();

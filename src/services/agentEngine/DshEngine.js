@@ -236,8 +236,9 @@ class DshEngine {
     }
   }
 
-  // kill+resume（照搬 pi 骨架）：abort 旧 run → 轮询等句柄退出 → 同 sessionKey 重跑续接上下文
-  async nudge(taskId, agentConfig, sessionKey, message) {
+  // kill+重跑（照搬 pi 骨架）：abort 旧 run → 轮询等句柄退出 → 新 sessionKey 重跑
+  // （入参 sessionKey 仅保接口兼容：dsh runtime 不支持同 id resume，见下方说明）
+  async nudge(taskId, agentConfig, _sessionKey, message) { // eslint-disable-line no-unused-vars
     childRegistry.abort(taskId);
     const waitStart = Date.now();
     while (childRegistry.get(taskId) !== undefined) {
@@ -262,8 +263,15 @@ class DshEngine {
     });
     queueManager.markRunning(taskId, agentConfig.id);
 
+    // dsh jsonrpc runtime 不支持同 id resume（server 端 create-fresh，复用旧 key 必触发
+    // persistence id collision → turn 以 error 空转结束，实测 35KB 会话 0 新事件）；
+    // 故重跑铸造新 sessionKey 并回写 meta（监控面板按 meta 定位新会话）
+    const freshSessionKey = `faq-${taskId}-${Date.now()}-${require('crypto').randomUUID().slice(0, 8)}`;
+    await fileManager.updateMeta(taskId, { sessionKey: freshSessionKey, dshSessionId: freshSessionKey });
+
     const gen = this._nextRunGen(taskId);
-    this._executeRun(taskId, agentConfig.id, agentConfig, sessionKey, message, gen).catch(async (err) => {
+    const prompt = `任务目录：${fileManager.getTaskDir(taskId)}\n\n${message}`;
+    this._executeRun(taskId, agentConfig.id, agentConfig, freshSessionKey, prompt, gen).catch(async (err) => {
       log.error(`${LOG_PREFIX} nudge 重跑异常，任务 ${taskId}:`, err);
       try {
         await fileManager.updateMeta(taskId, {
