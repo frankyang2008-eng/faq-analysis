@@ -315,7 +315,7 @@ function startAnalyzingScan() {
 
       for (const task of analyzingTasks) {
         try {
-          if (task.engine === 'pi') continue; // pi 无延迟落盘/续跑场景，跳过扫描（M3）
+          if (['pi', 'dsh'].includes(task.engine)) continue; // pi/dsh 无延迟落盘/续跑场景，跳过扫描（M3）
           const output = await fileManager.checkOutput(task.id);
           if (output.complete) {
             await fileManager.updateMeta(task.id, {

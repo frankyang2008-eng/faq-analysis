@@ -10,7 +10,7 @@
  *   - completed/failed/aborted       → skip（终态任务不重新分类，不动 meta）
  *   - queued                         → reenqueue（重新入队等待调度）
  *   - analyzing + 产物完整            → complete（标 completed）
- *   - analyzing + pi 引擎 + 产物不齐  → fail（立即标 failed，不进复查：pi 无 Gateway 续跑）
+ *   - analyzing + pi/dsh 引擎 + 产物不齐 → fail（立即标 failed，不进复查：pi/dsh 无 Gateway 续跑）
  *   - analyzing + 产物不完整/无输出     → recheck（保持 analyzing + 写诊断字段 + 进复查队列）
  *
  * 复查机制（解决两个问题）：
@@ -57,12 +57,12 @@ function classifyTaskForRestore(meta, outputCheck, ctx = {}) {
     };
   }
 
-  // pi 引擎：无 Gateway，进程随容器重启已死，立即判定（m1/M3）
+  // pi/dsh 引擎：无 Gateway，进程随容器重启已死，立即判定（m1/M3）
   // （产物齐全的情况已在上方 complete 分支返回，此处必为产物不齐）
-  if (meta.engine === 'pi') {
+  if (['pi', 'dsh'].includes(meta.engine)) {
     return {
       action: 'fail',
-      patch: { status: 'failed', failReason: 'pi 任务随容器重启终止且产物不齐', failCategory: 'restart-recovery', completedAt },
+      patch: { status: 'failed', failReason: `${meta.engine} 任务随容器重启终止且产物不齐`, failCategory: 'restart-recovery', completedAt },
       releaseSlot: 'fail'
     };
   }
