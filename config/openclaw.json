@@ -3,9 +3,6 @@
     "lastTouchedVersion": "2026.7.1-beta.1",
     "lastTouchedAt": "2026-07-03T00:49:01.144Z"
   },
-  "env": {
-    "TAVILY_API_KEY": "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"
-  },
   "wizard": {
     "lastRunAt": "2026-06-29T02:58:23.577Z",
     "lastRunVersion": "2026.6.11-beta.2",
@@ -25,7 +22,7 @@
     "providers": {
       "volcengine-agent-plan": {
         "baseUrl": "https://ark.cn-beijing.volces.com/api/plan/v3",
-        "apiKey": "ark-f817ced9-17e1-4f30-a37f-346cc0a0a20e-98f62",
+        "apiKey": "ark-REPLACE-WITH-ENV-ARK-API-KEY",
         "api": "openai-completions",
         "models": [
           {
@@ -434,7 +431,7 @@
         "config": {
           "mode": "remote",
           "baseUrl": "http://openviking:1933",
-          "apiKey": "ZmFxLXYyLXNwYWNl.ZmFxLXYyLWFkbWlu.OTcyNGY2YmNkMWVkMTZjNjFlMmJkOWQ3NDJjYTk2MjkyOGVlY2UwOTdjNmI3NzVjZGJlYjQ5OTFmZGRhNWU0MA",
+          "apiKey": "REPLACE-WITH-ENV-OPENVIKING-API-KEY",
           "autoRecall": false,
           "peer_role": "assistant",
           "peer_prefix": "faq-v2-agent"
