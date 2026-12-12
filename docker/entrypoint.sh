@@ -183,6 +183,30 @@ else
 fi
 
 # ============================================
+# 2.5b 从环境变量注入敏感 apiKey
+# 背景：repo 内 config/openclaw.json 只存占位符（防泄漏），真值走 .env.v2
+# 注入时机：gateway 启动前；openclaw config set 持久化到挂载卷的 openclaw.json
+# ============================================
+if [ -n "$ARK_API_KEY" ]; then
+    if openclaw config set models.providers.volcengine-agent-plan.apiKey "$ARK_API_KEY" >/dev/null 2>&1; then
+        log "已注入 models.providers.volcengine-agent-plan.apiKey"
+    else
+        log "WARN: ARK_API_KEY 注入失败，继续启动"
+    fi
+else
+    log "WARN: ARK_API_KEY 未设置，Ark provider 保持占位符（需要时在 .env.v2 配置）"
+fi
+if [ -n "$OPENVIKING_API_KEY" ]; then
+    if openclaw config set plugins.entries.openviking.config.apiKey "$OPENVIKING_API_KEY" >/dev/null 2>&1; then
+        log "已注入 plugins.entries.openviking.config.apiKey"
+    else
+        log "WARN: OPENVIKING_API_KEY 注入失败，继续启动"
+    fi
+else
+    log "WARN: OPENVIKING_API_KEY 未设置，openviking 插件保持占位符（需要时在 .env.v2 配置）"
+fi
+
+# ============================================
 # 2.6 探测 /app/config 与 /app/data 是否存在 owner 不匹配的文件
 # 背景：宿主机 root 用户调试时使用 mv/cp/jq > file 操作，
 #       导致 bind mount 文件 owner 变成 root，

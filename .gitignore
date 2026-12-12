@@ -29,6 +29,9 @@ Thumbs.db
 # Agent runtime config (use agents.json.example as template)
 config/agents.json
 
+# OpenClaw gateway config (live API keys injected from env at startup; tracked copy holds placeholders only)
+config/openclaw.json
+
 # User management secrets
 config/users.json
 config/users.json.bak
