@@ -1533,7 +1533,7 @@ CORS_ORIGINS=
 # ============================================
 # OpenClaw Gateway（WebUI + WebSocket）
 # ============================================
-OPENCLAW_GATEWAY_TOKEN=b9ed8b5f915e9fb2bb9239ef721f40a140ef98bbba048e6d4cae0a0d92dce6cd
+OPENCLAW_GATEWAY_TOKEN=<OPENCLAW_GATEWAY_TOKEN>
 
 # ============================================
 # OpenClaw 工具 API Keys

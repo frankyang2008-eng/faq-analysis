@@ -124,7 +124,7 @@ FAQ-V2 是一个**统一容器化的 FAQ 文档分析平台**：用户上传"原
 - **描述**: 通过 FAQ-V2 `/api/trigger/:taskId` 触发的任务，OpenClaw session 在第 3 个 assistant turn 就被 `stopReason="length"` 截断，`assistantTexts: []`，`terminalError: non_deliverable_terminal_turn`，session 仅 7 个 events 就结束（约 60-90 秒）。
 - **复现步骤**:
   1. SSH 到宿主机：`ssh root@115.191.54.21`
-  2. 触发任务：`curl -X POST http://127.0.0.1:33991/api/trigger/task-20260613-001 -H "X-API-Key: faq-v2-2026-secure-key" -d '{}'`
+  2. 触发任务：`curl -X POST http://127.0.0.1:33991/api/trigger/task-20260613-001 -H "X-API-Key: <FAQ_API_KEY>" -d '{}'`
   3. 等 90 秒，看 trajectory：`/usrdata/faq-v2/openclaw-data/agents/faq-analysis-v2/sessions/<sessionId>.trajectory.jsonl`
   4. 用 jq 看 `select(.type=="model.completed")`，会发现第 3 turn 只有 thinking 而没有 text/toolCall
 - **对照实验**: `docker exec FAQ-V2 timeout 180 openclaw agent --message '请读取 task-XXX/original.md 写一个 test.md，完成后回复 DONE'` **能跑通**，agent 写出 test.md 并回复 DONE
@@ -380,7 +380,7 @@ ssh root@115.191.54.21
 # 关键远程路径
 /usrdata/faq-v2/                              # FAQ-V2 部署根目录
 ├── docker-compose.v2.yml                     # 编排配置
-├── .env.v2                                   # FAQ_V2_API_KEY=faq-v2-2026-secure-key
+├── .env.v2                                   # FAQ_V2_API_KEY=<FAQ_API_KEY>
 ├── openclaw-data/                            # 容器内 /home/node/.openclaw
 │   ├── openclaw.json                         # ⚠️ 本会话改动目标，不要碰宿主机的 /root/.openclaw/openclaw.json
 │   ├── openclaw.json.bak.20260613-21*        # 备份
@@ -423,11 +423,11 @@ ssh root@115.191.54.21 '
 
 # 触发任务（API key 来自 .env.v2）
 curl -X POST http://127.0.0.1:33991/api/trigger/task-20260613-001 \
-     -H "X-API-Key: faq-v2-2026-secure-key" -d '{}'
+     -H "X-API-Key: <FAQ_API_KEY>" -d '{}'
 
 # 查任务状态
 curl http://127.0.0.1:33991/api/tasks/task-20260613-001 \
-     -H "X-API-Key: faq-v2-2026-secure-key" | jq
+     -H "X-API-Key: <FAQ_API_KEY>" | jq
 
 # OpenClaw 自检
 docker exec FAQ-V2 timeout 60 openclaw doctor
