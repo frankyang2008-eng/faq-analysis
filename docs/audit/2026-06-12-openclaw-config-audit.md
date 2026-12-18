@@ -528,7 +528,7 @@ docker exec FAQ-V2 bash -c "openclaw sessions list --json --all-agents | grep -c
 # 期望：有任务运行时应 ≥ 1
 
 # Test 3: agent-info API 正确返回
-curl -H "X-API-Key: faq-v2-2026-secure-key" \
+curl -H "X-API-Key: <FAQ_API_KEY>" \
   http://115.191.54.21:33991/api/tasks/<TASK_ID>/agent-info
 # 期望：matchedSession 不为 null，sessionState 为 processing
 ```

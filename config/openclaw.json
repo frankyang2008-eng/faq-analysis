@@ -369,7 +369,7 @@
     "bind": "loopback",
     "auth": {
       "mode": "token",
-      "token": "b9ed8b5f915e9fb2bb9239ef721f40a140ef98bbba048e6d4cae0a0d92dce6cd"
+      "token": "<OPENCLAW_GATEWAY_TOKEN>"
     },
     "tailscale": {
       "mode": "off",

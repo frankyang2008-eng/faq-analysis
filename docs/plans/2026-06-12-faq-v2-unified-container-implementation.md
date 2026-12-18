@@ -829,13 +829,13 @@ grep "/usrdata/faq-v2/data/tasks:/app/data/tasks" /usrdata/faq-v2/docker-compose
 # ============================================
 
 # FAQ-V2 API Key（业务接口鉴权）
-FAQ_V2_API_KEY=faq-v2-2026-secure-key
+FAQ_V2_API_KEY=<FAQ_API_KEY>
 
 # OpenClaw Gateway Token（与 /usrdata/openclaw-docker/.env 保持一致）
-OPENCLAW_GATEWAY_TOKEN=b9ed8b5f915e9fb2bb9239ef721f40a140ef98bbba048e6d4cae0a0d92dce6cd
+OPENCLAW_GATEWAY_TOKEN=<OPENCLAW_GATEWAY_TOKEN>
 
 # Tavily API Key（OpenClaw 内嵌工具可能用到）
-TAVILY_API_KEY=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
+TAVILY_API_KEY=<TAVILY_API_KEY>
 ```
 
 **Step 2: 设置权限（仅 root 可读）**
@@ -1158,7 +1158,7 @@ lsof -i :33991 -i :38789
 **Step 1: 测试 agent 列表 API**
 
 ```bash
-curl -sf -H "X-API-Key: faq-v2-2026-secure-key" \
+curl -sf -H "X-API-Key: <FAQ_API_KEY>" \
   http://127.0.0.1:33991/api/settings/agents | jq
 # 期望：返回 agent 列表（含 faq-analysis-v2）
 ```
@@ -1166,7 +1166,7 @@ curl -sf -H "X-API-Key: faq-v2-2026-secure-key" \
 **Step 2: 测试任务列表 API**
 
 ```bash
-curl -sf -H "X-API-Key: faq-v2-2026-secure-key" \
+curl -sf -H "X-API-Key: <FAQ_API_KEY>" \
   http://127.0.0.1:33991/api/tasks | jq '.tasks | length'
 # 期望：返回任务数量
 ```
@@ -1261,7 +1261,7 @@ ssh root@115.191.54.21 "ls /usrdata/faq-v2/openclaw-data/agents/faq-analysis-v2/
 
 ```bash
 TASK_ID="task-20260612-005"  # 替换为实际 ID
-curl -sf -H "X-API-Key: faq-v2-2026-secure-key" \
+curl -sf -H "X-API-Key: <FAQ_API_KEY>" \
   "http://127.0.0.1:33991/api/tasks/${TASK_ID}/agent-info" | jq
 ```
 
@@ -1281,7 +1281,7 @@ curl -sf -H "X-API-Key: faq-v2-2026-secure-key" \
 ```bash
 TASK_ID="task-20260612-005"
 curl -sf -X POST -H "Content-Type: application/json" \
-  -H "X-API-Key: faq-v2-2026-secure-key" \
+  -H "X-API-Key: <FAQ_API_KEY>" \
   -d '{"message":"请立即输出最终报告"}' \
   "http://127.0.0.1:33991/api/tasks/${TASK_ID}/nudge" | jq
 # 期望：{"success":true,"message":"催促消息已发送"}
@@ -1304,7 +1304,7 @@ ssh root@115.191.54.21 "docker logs FAQ-V2 --tail 30 | grep -i nudge"
 ```bash
 TASK_ID="task-20260612-005"
 while true; do
-    STATUS=$(curl -sf -H "X-API-Key: faq-v2-2026-secure-key" \
+    STATUS=$(curl -sf -H "X-API-Key: <FAQ_API_KEY>" \
       "http://127.0.0.1:33991/api/tasks/${TASK_ID}" | jq -r '.status')
     echo "$(date): $STATUS"
     if [ "$STATUS" = "completed" ]; then
@@ -1548,7 +1548,7 @@ ssh root@115.191.54.21 "ss -tln | grep 33991"
 **Step 2: 验证公网可达**
 
 ```bash
-curl -sf --max-time 5 -H "X-API-Key: faq-v2-2026-secure-key" \
+curl -sf --max-time 5 -H "X-API-Key: <FAQ_API_KEY>" \
   http://115.191.54.21:33991/api/settings/agents | jq
 # 期望：返回 agent 列表
 ```

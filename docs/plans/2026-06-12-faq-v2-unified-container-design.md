@@ -634,14 +634,14 @@ networks:
 
 ```bash
 # FAQ-V2 API Key
-FAQ_V2_API_KEY=faq-v2-2026-secure-key
+FAQ_V2_API_KEY=<FAQ_API_KEY>
 
 # OpenClaw Gateway Token（与 /usrdata/openclaw-docker/.env 中保持一致，
 # 这样开发者在 openclaw-explorer 容器和 FAQ-V2 容器间切换无需改 token）
-OPENCLAW_GATEWAY_TOKEN=b9ed8b5f915e9fb2bb9239ef721f40a140ef98bbba048e6d4cae0a0d92dce6cd
+OPENCLAW_GATEWAY_TOKEN=<OPENCLAW_GATEWAY_TOKEN>
 
 # Tavily API Key（FAQ-V2 不使用，但 OpenClaw 内嵌工具可能用到）
-TAVILY_API_KEY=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
+TAVILY_API_KEY=<TAVILY_API_KEY>
 ```
 
 ### 5.6 FAQ-V2 后端调整
@@ -773,7 +773,7 @@ ssh -fN -L 33991:127.0.0.1:33991 -L 38789:127.0.0.1:38789 root@115.191.54.21
 sleep 2
 
 # 2. 验证 33991 隧道（FAQ-V2 业务）
-curl -sf -H "X-API-Key: faq-v2-2026-secure-key" \
+curl -sf -H "X-API-Key: <FAQ_API_KEY>" \
   http://127.0.0.1:33991/api/settings/agents | jq
 # 期望：返回 agent 列表
 
@@ -910,7 +910,7 @@ openclaw sessions list --json
 openclaw sessions tail --agent faq-analysis-v2 --session-key <key>
 
 # 查看 FAQ-V2 状态
-curl -H "X-API-Key: faq-v2-2026-secure-key" http://127.0.0.1:33991/api/tasks
+curl -H "X-API-Key: <FAQ_API_KEY>" http://127.0.0.1:33991/api/tasks
 ls -la /app/data/tasks/
 
 # 查看 Gateway 日志
@@ -1389,7 +1389,7 @@ curl -sf --max-time 5 http://115.191.54.21:33991/api/health
 # 期望：返回 200 OK（带 API Key 鉴权）
 
 # 验证 API Key 仍生效
-curl -sf -H "X-API-Key: faq-v2-2026-secure-key" \
+curl -sf -H "X-API-Key: <FAQ_API_KEY>" \
   http://115.191.54.21:33991/api/settings/agents | jq
 # 期望：返回 agent 列表
 ```
@@ -1398,7 +1398,7 @@ curl -sf -H "X-API-Key: faq-v2-2026-secure-key" \
 
 ```
 FAQ-V2 已切换为公网访问：http://115.191.54.21:33991
-API Key：faq-v2-2026-secure-key（请妥善保管）
+API Key：<FAQ_API_KEY>（请妥善保管）
 ```
 
 #### 步骤 7：观察与监控（24h）
