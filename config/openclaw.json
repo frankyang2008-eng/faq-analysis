@@ -4,7 +4,7 @@
     "lastTouchedAt": "2026-06-16T06:12:47.127Z"
   },
   "env": {
-    "TAVILY_API_KEY": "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"
+    "TAVILY_API_KEY": "<TAVILY_API_KEY>"
   },
   "wizard": {
     "lastRunAt": "2026-06-12T15:42:40.441Z",
@@ -21,7 +21,7 @@
     "providers": {
       "volcengine-agent-plan": {
         "baseUrl": "https://ark.cn-beijing.volces.com/api/plan/v3",
-        "apiKey": "ark-f817ced9-17e1-4f30-a37f-346cc0a0a20e-98f62",
+        "apiKey": "<ARK_API_KEY>",
         "api": "openai-completions",
         "models": [
           {
@@ -305,7 +305,7 @@
     "bind": "loopback",
     "auth": {
       "mode": "token",
-      "token": "b9ed8b5f915e9fb2bb9239ef721f40a140ef98bbba048e6d4cae0a0d92dce6cd"
+      "token": "<OPENCLAW_GATEWAY_TOKEN>"
     },
     "tailscale": {
       "mode": "off",
@@ -364,7 +364,7 @@
         "config": {
           "mode": "remote",
           "baseUrl": "http://openviking:1933",
-          "apiKey": "ZmFxLXYyLXNwYWNl.ZmFxLXYyLWFkbWlu.OTcyNGY2YmNkMWVkMTZjNjFlMmJkOWQ3NDJjYTk2MjkyOGVlY2UwOTdjNmI3NzVjZGJlYjQ5OTFmZGRhNWU0MA",
+          "apiKey": "<OPENVIKING_API_KEY>",
           "agent_prefix": "faq-v2-agent",
           "autoRecall": false
         }
